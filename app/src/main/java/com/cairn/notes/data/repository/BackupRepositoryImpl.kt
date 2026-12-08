@@ -93,6 +93,8 @@ class BackupRepositoryImpl @Inject constructor(
             ImportResult.Failure(BackupError.INVALID_FORMAT)
         } catch (error: IOException) {
             ImportResult.Failure(BackupError.IO)
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
         } catch (error: Throwable) {
             ImportResult.Failure(BackupError.UNREADABLE)
         } finally {

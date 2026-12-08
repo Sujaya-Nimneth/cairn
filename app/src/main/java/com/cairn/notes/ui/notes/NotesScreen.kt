@@ -335,8 +335,14 @@ private fun NotesContent(
                     NotesFab(
                         expanded = fabExpanded,
                         onToggle = onToggleFab,
-                        onNewText = { onNewNote(NoteType.TEXT) },
-                        onNewChecklist = { onNewNote(NoteType.CHECKLIST) },
+                        onNewText = {
+                            onToggleFab()
+                            onNewNote(NoteType.TEXT)
+                        },
+                        onNewChecklist = {
+                            onToggleFab()
+                            onNewNote(NoteType.CHECKLIST)
+                        },
                     )
                 }
             }

@@ -71,7 +71,6 @@ class BiometricVaultKey(
     fun prepareEncryptCipher(): Cipher =
         Cipher.getInstance(TRANSFORMATION).apply {
             init(Cipher.ENCRYPT_MODE, secretKey())
-            updateAAD(CryptoAad.BIOMETRIC)
         }
 
     fun prepareDecryptCipher(iv: ByteArray): Cipher =
@@ -81,11 +80,14 @@ class BiometricVaultKey(
                 secretKey(),
                 GCMParameterSpec(TAG_BITS, iv),
             )
-            updateAAD(CryptoAad.BIOMETRIC)
         }
 
-    /** Runs after the biometric prompt authorizes [cipher]. */
+    /**
+     * Runs after the biometric prompt authorizes [cipher]. AAD is applied
+     * post-authentication so no operation touches the key before the prompt.
+     */
     fun wrapDek(cipher: Cipher, dek: ByteArray): BiometricMetadata {
+        cipher.updateAAD(CryptoAad.BIOMETRIC)
         val wrapped = cipher.doFinal(dek)
         return BiometricMetadata(
             alias = ALIAS,
@@ -96,6 +98,7 @@ class BiometricVaultKey(
 
     /** Runs after the biometric prompt authorizes [cipher]. */
     fun unwrapDek(cipher: Cipher, metadata: BiometricMetadata): ByteArray {
+        cipher.updateAAD(CryptoAad.BIOMETRIC)
         val dek = cipher.doFinal(metadata.wrappedDek)
         require(dek.size == AesGcmCipher.KEY_BYTES) { "Invalid biometric-wrapped key" }
         return dek

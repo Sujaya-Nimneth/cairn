@@ -87,6 +87,11 @@ shows guidance but does not impose composition rules.
   engine and any script surface. Markdown export preserves the raw text.
 - **No screenshot detection.** The app cannot know if a user disabled FLAG_SECURE and
   took a screenshot; that is their explicit choice.
+- **System-picker grace window.** While a SAF picker or biometric enrollment prompt is
+  open, background auto-lock is paused so a backup flow is not destroyed. A hard
+  two-minute timeout bounds this window, and screen-off still locks immediately. This
+  is a deliberate usability/security trade-off; a user who hands the unlocked device
+  to someone during that window is outside the threat model.
 
 ## Secure development checklist
 

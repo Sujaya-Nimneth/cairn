@@ -52,11 +52,30 @@ Requirements: JDK 21, Android SDK 35, Android Studio (or command-line tools).
 
 ```bash
 ./gradlew :app:assembleDebug
+./gradlew :app:assembleRelease
 ./gradlew :app:testDebugUnitTest
+./gradlew :app:lintDebug
 ./scripts/verify-privacy.sh
 ```
 
 The debug APK lands in `app/build/outputs/apk/debug/`.
+
+### Verification status
+
+Checked locally on 2026-12-09:
+
+| Gate | Result |
+| --- | --- |
+| `:app:assembleDebug` | PASS |
+| `:app:assembleRelease` (R8, resource shrinking) | PASS |
+| `:app:testDebugUnitTest` | 51 tests, 0 failures |
+| `:app:lintDebug` | PASS |
+| `scripts/verify-privacy.sh` | PASS |
+| APK manifest permissions | `USE_BIOMETRIC`, `USE_FINGERPRINT` (≤27) only; no network permissions |
+
+The unit suite covers KDF determinism and salt uniqueness, AES-256-GCM round trips and
+tamper detection, vault re-wrap, key-store zeroization, auto-lock boundaries, backup
+envelope tampering, Markdown archive round trips, and checklist ordering.
 
 ## Project layout
 

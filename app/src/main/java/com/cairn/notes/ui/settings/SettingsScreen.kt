@@ -119,6 +119,7 @@ fun SettingsScreen(
     val encryptedExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
+        viewModel.endExternalFlow()
         if (uri != null) {
             pendingEncryptedExport = uri
             showExportPassphrase = true
@@ -127,6 +128,7 @@ fun SettingsScreen(
     val jsonExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
+        viewModel.endExternalFlow()
         if (uri != null) {
             pendingJsonExport = uri
             showPlaintextWarning = true
@@ -135,11 +137,13 @@ fun SettingsScreen(
     val markdownExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip"),
     ) { uri ->
+        viewModel.endExternalFlow()
         if (uri != null) viewModel.exportMarkdown(uri)
     }
     val encryptedImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
+        viewModel.endExternalFlow()
         if (uri != null) {
             pendingEncryptedImport = uri
             showImportPassphrase = true
@@ -148,6 +152,7 @@ fun SettingsScreen(
     val plaintextImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
+        viewModel.endExternalFlow()
         if (uri != null) viewModel.importPlaintext(uri)
     }
 
@@ -391,6 +396,7 @@ fun SettingsScreen(
                     supporting = stringResource(R.string.settings_export_encrypted_supporting),
                     onClick = {
                         viewModel.clearMessage()
+                        viewModel.beginExternalFlow()
                         encryptedExportLauncher.launch("cairn-backup-$dateStamp.enc.json")
                     },
                 )
@@ -400,6 +406,7 @@ fun SettingsScreen(
                     supporting = stringResource(R.string.settings_export_json_supporting),
                     onClick = {
                         viewModel.clearMessage()
+                        viewModel.beginExternalFlow()
                         jsonExportLauncher.launch("cairn-backup-$dateStamp.json")
                     },
                 )
@@ -409,6 +416,7 @@ fun SettingsScreen(
                     supporting = stringResource(R.string.settings_export_markdown_supporting),
                     onClick = {
                         viewModel.clearMessage()
+                        viewModel.beginExternalFlow()
                         markdownExportLauncher.launch("cairn-notes-$dateStamp.zip")
                     },
                 )
@@ -418,6 +426,7 @@ fun SettingsScreen(
                     supporting = stringResource(R.string.settings_export_encrypted_supporting),
                     onClick = {
                         viewModel.clearMessage()
+                        viewModel.beginExternalFlow()
                         encryptedImportLauncher.launch(
                             arrayOf("application/json", "application/octet-stream"),
                         )
@@ -429,6 +438,7 @@ fun SettingsScreen(
                     supporting = stringResource(R.string.settings_export_json_supporting),
                     onClick = {
                         viewModel.clearMessage()
+                        viewModel.beginExternalFlow()
                         plaintextImportLauncher.launch(
                             arrayOf(
                                 "application/json",
@@ -916,7 +926,9 @@ private fun launchBiometricEnrollment(
     cipher: Cipher,
     viewModel: SettingsViewModel,
 ) {
+    viewModel.beginExternalFlow()
     if (activity == null) {
+        viewModel.endExternalFlow()
         viewModel.onBiometricUnavailable()
         return
     }
@@ -927,6 +939,7 @@ private fun launchBiometricEnrollment(
             override fun onAuthenticationSucceeded(
                 result: BiometricPrompt.AuthenticationResult,
             ) {
+                viewModel.endExternalFlow()
                 val authorized = result.cryptoObject?.cipher
                 if (authorized != null) {
                     viewModel.onBiometricEnrollmentSuccess(authorized)
@@ -936,6 +949,7 @@ private fun launchBiometricEnrollment(
             }
 
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                viewModel.endExternalFlow()
                 viewModel.onBiometricEnrollmentFailed()
             }
 
