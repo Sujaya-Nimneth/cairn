@@ -13,6 +13,12 @@ data class AstryxShapes(
     val container: RoundedCornerShape = RoundedCornerShape(12.dp),
     val page: RoundedCornerShape = RoundedCornerShape(28.dp),
     val chat: RoundedCornerShape = RoundedCornerShape(28.dp),
+    val sheet: RoundedCornerShape = RoundedCornerShape(
+        topStart = 28.dp,
+        topEnd = 28.dp,
+        bottomStart = 0.dp,
+        bottomEnd = 0.dp,
+    ),
     val full: RoundedCornerShape = RoundedCornerShape(percent = 50),
 ) {
     /** Interactive controls: buttons, inputs, chips. */
