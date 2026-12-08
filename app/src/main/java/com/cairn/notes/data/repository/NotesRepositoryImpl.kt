@@ -32,7 +32,7 @@ class NotesRepositoryImpl @Inject constructor(
         return dao.observeNotes(
             trashed = trashed,
             archived = archived,
-            query = filter.query.trim(),
+            query = filter.query.trim().escapeLikeWildcards(),
             colorIndex = filter.tint?.index,
             type = filter.type?.name,
             labelId = filter.labelId,
@@ -41,6 +41,8 @@ class NotesRepositoryImpl @Inject constructor(
 
     override fun observeNote(id: String): Flow<Note?> =
         dao.observeNote(id).map { it?.toDomain() }
+
+    override fun observeTrashCount(): Flow<Int> = dao.observeTrashCount()
 
     override suspend fun getNote(id: String): Note? = dao.getNote(id)?.toDomain()
 
@@ -140,3 +142,6 @@ class NotesRepositoryImpl @Inject constructor(
         dao.touch(noteId, System.currentTimeMillis())
     }
 }
+
+private fun String.escapeLikeWildcards(): String =
+    replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

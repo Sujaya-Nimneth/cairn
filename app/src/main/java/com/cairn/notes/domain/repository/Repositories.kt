@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.Flow
 interface NotesRepository {
     fun observeNotes(filter: NoteFilter): Flow<List<Note>>
     fun observeNote(id: String): Flow<Note?>
+    fun observeTrashCount(): Flow<Int>
     suspend fun getNote(id: String): Note?
     suspend fun saveNote(draft: NoteDraft): String
     suspend fun setPinned(id: String, pinned: Boolean)
