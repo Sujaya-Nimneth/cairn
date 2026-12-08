@@ -161,6 +161,7 @@ fun AstryxIconButton(
     enabled: Boolean = true,
     filled: Boolean = false,
     destructive: Boolean = false,
+    selected: Boolean = false,
 ) {
     val colors = AstryxTheme.colors
     val sizing = AstryxTheme.sizing
@@ -168,12 +169,14 @@ fun AstryxIconButton(
     val background = when {
         !enabled -> Color.Transparent
         filled -> colors.accent
+        selected -> colors.accentMuted
         else -> Color.Transparent
     }
     val tint = when {
         !enabled -> colors.iconDisabled
         destructive -> colors.error
         filled -> colors.onAccent
+        selected -> colors.iconAccent
         else -> colors.iconPrimary
     }
     Box(

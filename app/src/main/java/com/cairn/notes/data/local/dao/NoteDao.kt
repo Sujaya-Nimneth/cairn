@@ -25,10 +25,10 @@ abstract class NoteDao {
           AND (:archived IS NULL OR n.isArchived = :archived)
           AND (
             :query = ''
-            OR LOWER(n.title) LIKE '%' || LOWER(:query) || '%'
-            OR LOWER(n.body) LIKE '%' || LOWER(:query) || '%'
-            OR LOWER(c.text) LIKE '%' || LOWER(:query) || '%'
-            OR LOWER(l.name) LIKE '%' || LOWER(:query) || '%'
+            OR LOWER(n.title) LIKE '%' || LOWER(:query) || '%' ESCAPE '\'
+            OR LOWER(n.body) LIKE '%' || LOWER(:query) || '%' ESCAPE '\'
+            OR LOWER(c.text) LIKE '%' || LOWER(:query) || '%' ESCAPE '\'
+            OR LOWER(l.name) LIKE '%' || LOWER(:query) || '%' ESCAPE '\'
           )
           AND (:colorIndex IS NULL OR n.colorIndex = :colorIndex)
           AND (:type IS NULL OR n.type = :type)

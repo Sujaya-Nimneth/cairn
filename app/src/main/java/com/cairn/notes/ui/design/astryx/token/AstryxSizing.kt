@@ -24,7 +24,12 @@ data class AstryxSizing(
     val focusRing: Dp = 2.dp,
     val contentMaxWidth: Dp = 1200.dp,
     val editorMaxWidth: Dp = 760.dp,
+    val authMaxWidth: Dp = 420.dp,
     val noteMinHeight: Dp = 64.dp,
+    val editorBodyMinHeight: Dp = 240.dp,
+    val expandedBreakpoint: Dp = 840.dp,
+    val gridThreeBreakpoint: Dp = 840.dp,
+    val gridFourBreakpoint: Dp = 1200.dp,
 ) {
     fun controlHeight(size: AstryxControlSize): Dp = when (size) {
         AstryxControlSize.SMALL -> controlSm
