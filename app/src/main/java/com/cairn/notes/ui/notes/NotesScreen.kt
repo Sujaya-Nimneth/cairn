@@ -268,6 +268,7 @@ private fun NotesContent(
                         onQueryChange = onSearchChange,
                         onTakeNote = { onNewNote(NoteType.TEXT) },
                         onNewChecklist = { onNewNote(NoteType.CHECKLIST) },
+                        showCapture = state.mode == NoteMode.NOTES,
                     )
                     NotesFilterBar(
                         type = state.filter.type,

@@ -152,6 +152,7 @@ fun QuickCaptureBar(
     onQueryChange: (String) -> Unit,
     onTakeNote: () -> Unit,
     onNewChecklist: () -> Unit,
+    showCapture: Boolean = true,
 ) {
     val colors = AstryxTheme.colors
     val spacing = AstryxTheme.spacing
@@ -212,38 +213,40 @@ fun QuickCaptureBar(
                     )
                 }
             }
-            AstryxDivider()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = sizing.controlLg)
-                    .clickable(
-                        interactionSource = captureInteraction,
-                        indication = ripple(color = colors.accent),
-                        role = Role.Button,
-                        onClick = onTakeNote,
+            if (showCapture) {
+                AstryxDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = sizing.controlLg)
+                        .clickable(
+                            interactionSource = captureInteraction,
+                            indication = ripple(color = colors.accent),
+                            role = Role.Button,
+                            onClick = onTakeNote,
+                        )
+                        .padding(start = spacing.space4, end = spacing.space1),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(spacing.space2),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = null,
+                        tint = colors.iconSecondary,
+                        modifier = Modifier.size(sizing.iconMd),
                     )
-                    .padding(start = spacing.space4, end = spacing.space1),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(spacing.space2),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Add,
-                    contentDescription = null,
-                    tint = colors.iconSecondary,
-                    modifier = Modifier.size(sizing.iconMd),
-                )
-                Text(
-                    text = stringResource(R.string.notes_take_a_note),
-                    style = typography.body,
-                    color = colors.textSecondary,
-                    modifier = Modifier.weight(1f),
-                )
-                AstryxIconButton(
-                    icon = Icons.Outlined.Checklist,
-                    contentDescription = stringResource(R.string.notes_new_checklist),
-                    onClick = onNewChecklist,
-                )
+                    Text(
+                        text = stringResource(R.string.notes_take_a_note),
+                        style = typography.body,
+                        color = colors.textSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AstryxIconButton(
+                        icon = Icons.Outlined.Checklist,
+                        contentDescription = stringResource(R.string.notes_new_checklist),
+                        onClick = onNewChecklist,
+                    )
+                }
             }
         }
     }

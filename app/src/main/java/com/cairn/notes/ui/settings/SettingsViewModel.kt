@@ -38,6 +38,7 @@ class SettingsViewModel @Inject constructor(
         data object UnsupportedVersion : Message
         data object ImportIo : Message
         data object ImportFailed : Message
+        data object FilePickerUnavailable : Message
         data object BiometricFailed : Message
         data object WipeFailed : Message
     }
@@ -130,6 +131,13 @@ class SettingsViewModel @Inject constructor(
 
     fun endExternalFlow() {
         vaultSession.endExternalFlow()
+    }
+
+    fun onFilePickerUnavailable() {
+        vaultSession.endExternalFlow()
+        _state.update {
+            it.copy(working = false, message = Message.FilePickerUnavailable)
+        }
     }
 
     fun exportEncrypted(uri: Uri, passphrase: String) {
