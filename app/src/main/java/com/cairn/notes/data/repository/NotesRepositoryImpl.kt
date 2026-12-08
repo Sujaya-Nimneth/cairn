@@ -11,6 +11,7 @@ import com.cairn.notes.domain.model.NoteTint
 import com.cairn.notes.domain.policy.NoteOrdering
 import com.cairn.notes.domain.repository.NotesRepository
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -36,13 +37,24 @@ class NotesRepositoryImpl @Inject constructor(
             colorIndex = filter.tint?.index,
             type = filter.type?.name,
             labelId = filter.labelId,
-        ).map { rows -> rows.map { it.toDomain() } }
+        )
+            .map { rows -> rows.map { it.toDomain() } }
+            .catch { error ->
+                if (error.isDatabaseClosed()) emit(emptyList()) else throw error
+            }
     }
 
     override fun observeNote(id: String): Flow<Note?> =
-        dao.observeNote(id).map { it?.toDomain() }
+        dao.observeNote(id)
+            .map { it?.toDomain() }
+            .catch { error ->
+                if (error.isDatabaseClosed()) emit(null) else throw error
+            }
 
-    override fun observeTrashCount(): Flow<Int> = dao.observeTrashCount()
+    override fun observeTrashCount(): Flow<Int> =
+        dao.observeTrashCount().catch { error ->
+            if (error.isDatabaseClosed()) emit(0) else throw error
+        }
 
     override suspend fun getNote(id: String): Note? = dao.getNote(id)?.toDomain()
 

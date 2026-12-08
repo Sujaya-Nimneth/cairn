@@ -7,6 +7,7 @@ import com.cairn.notes.domain.model.Label
 import com.cairn.notes.domain.model.LabelSummary
 import com.cairn.notes.domain.repository.LabelsRepository
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import java.util.UUID
 import javax.inject.Inject
@@ -20,9 +21,13 @@ class LabelsRepositoryImpl @Inject constructor(
     private val dao get() = databaseProvider.requireDatabase().labelDao()
 
     override fun observeLabels(): Flow<List<LabelSummary>> =
-        dao.observeLabelCounts().map { rows ->
-            rows.map { LabelSummary(label = it.label.toDomain(), noteCount = it.noteCount) }
-        }
+        dao.observeLabelCounts()
+            .map { rows ->
+                rows.map { LabelSummary(label = it.label.toDomain(), noteCount = it.noteCount) }
+            }
+            .catch { error ->
+                if (error.isDatabaseClosed()) emit(emptyList()) else throw error
+            }
 
     override suspend fun all(): List<Label> = dao.getAll().map { it.toDomain() }
 
