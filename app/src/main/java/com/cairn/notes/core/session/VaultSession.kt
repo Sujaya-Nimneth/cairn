@@ -142,8 +142,10 @@ class VaultSession @Inject constructor(
 
     fun lock() {
         if (_state.value != LockState.Unlocked) return
-        lockInternal()
+        // Remove the unlocked UI before closing the database so no screen
+        // initiates new queries during the teardown.
         _state.value = if (lastMetadata != null) LockState.Locked else LockState.NoVault
+        lockInternal()
     }
 
     /**
@@ -305,6 +307,9 @@ class VaultSession @Inject constructor(
             _state.value = LockState.NoVault
             true
         } else {
+            // The database is closed and keys are gone, so do not leave the
+            // UI in an unlocked state with no usable vault.
+            _state.value = LockState.Locked
             false
         }
     }

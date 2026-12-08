@@ -401,6 +401,7 @@ JVM unit tests (no device):
 - Auto-lock policy boundaries.
 - Backup envelope round trip + tamper + wrong passphrase.
 - Note ordering policy (pinned/others, completed-last checklist).
+- Markdown card preview cleanup (headings, emphasis, links, list markers).
 
 Instrumented tests would cover Room/SQLCipher and biometric prompt behavior; they are
 intentionally not part of the JVM gate because SQLCipher is a native Android library.

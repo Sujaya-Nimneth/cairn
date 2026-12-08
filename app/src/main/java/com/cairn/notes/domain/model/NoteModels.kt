@@ -1,5 +1,6 @@
 package com.cairn.notes.domain.model
 
+import com.cairn.notes.domain.policy.MarkdownPreview
 import java.util.UUID
 
 enum class NoteType {
@@ -72,7 +73,7 @@ data class Note(
 
     val preview: String
         get() = when (type) {
-            NoteType.TEXT -> body.trim()
+            NoteType.TEXT -> MarkdownPreview.render(body)
             NoteType.CHECKLIST -> checklist
                 .filter { it.text.isNotBlank() }
                 .joinToString("  ·  ") { it.text.trim() }

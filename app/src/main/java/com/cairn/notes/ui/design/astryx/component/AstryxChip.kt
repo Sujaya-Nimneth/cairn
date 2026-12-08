@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -63,6 +64,7 @@ fun AstryxChip(
             .clip(shapes.full)
             .background(background, shapes.full)
             .border(BorderStroke(sizing.border, borderColor), shapes.full)
+            .minimumInteractiveComponentSize()
             .toggleable(
                 value = selected,
                 interactionSource = interactionSource,

@@ -68,14 +68,14 @@ Checked locally on 2026-12-09:
 | --- | --- |
 | `:app:assembleDebug` | PASS |
 | `:app:assembleRelease` (R8, resource shrinking) | PASS |
-| `:app:testDebugUnitTest` | 51 tests, 0 failures |
+| `:app:testDebugUnitTest` | 55 tests, 0 failures |
 | `:app:lintDebug` | PASS |
 | `scripts/verify-privacy.sh` | PASS |
 | APK manifest permissions | `USE_BIOMETRIC`, `USE_FINGERPRINT` (≤27) only; no network permissions |
 
 The unit suite covers KDF determinism and salt uniqueness, AES-256-GCM round trips and
 tamper detection, vault re-wrap, key-store zeroization, auto-lock boundaries, backup
-envelope tampering, Markdown archive round trips, and checklist ordering.
+envelope tampering, Markdown archive round trips, Markdown preview rendering, and checklist ordering.
 
 ## Project layout
 
