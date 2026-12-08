@@ -30,8 +30,8 @@ object MarkdownArchive {
         ZipOutputStream(output).use { zip ->
             zip.writeEntry(MANIFEST, BackupCodec.encodePlaintext(document))
             zip.writeEntry(LABELS, labels.joinToString("\n"))
-            document.notes.forEach { note ->
-                zip.writeEntry("notes/${fileName(note)}", render(note))
+            document.notes.forEachIndexed { index, note ->
+                zip.writeEntry("notes/$index-${fileName(note)}", render(note))
             }
         }
         return output.toByteArray()
@@ -122,23 +122,29 @@ object MarkdownArchive {
             }
         }
 
+        val declaredType = meta["type"]?.takeIf { it == "TEXT" || it == "CHECKLIST" }
         val checklist = mutableListOf<BackupChecklistItem>()
         val textLines = mutableListOf<String>()
-        body.lineSequence().forEach { line ->
-            val match = CHECKLIST_LINE.find(line)
-            if (match != null) {
-                checklist += BackupChecklistItem(
-                    text = match.groupValues[2],
-                    checked = match.groupValues[1].equals("x", ignoreCase = true),
-                    order = checklist.size,
-                )
-            } else {
-                textLines += line
+        if (declaredType == "TEXT") {
+            // A text note keeps checkbox-looking lines as ordinary body text.
+            textLines += body.lines()
+        } else {
+            body.lineSequence().forEach { line ->
+                val match = CHECKLIST_LINE.find(line)
+                if (match != null) {
+                    checklist += BackupChecklistItem(
+                        text = match.groupValues[2],
+                        checked = match.groupValues[1].equals("x", ignoreCase = true),
+                        order = checklist.size,
+                    )
+                } else {
+                    textLines += line
+                }
             }
         }
 
         val inferredType = if (checklist.isNotEmpty()) "CHECKLIST" else "TEXT"
-        val type = meta["type"]?.takeIf { it == "TEXT" || it == "CHECKLIST" } ?: inferredType
+        val type = declaredType ?: inferredType
         val fallbackTitle = textLines.firstOrNull { it.startsWith("# ") }
             ?.removePrefix("# ")
             ?.trim()
