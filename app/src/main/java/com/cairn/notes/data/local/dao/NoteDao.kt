@@ -59,6 +59,10 @@ abstract class NoteDao {
     @Query("SELECT * FROM notes WHERE id = :id")
     abstract suspend fun getNote(id: String): NoteWithDetails?
 
+    @Transaction
+    @Query("SELECT * FROM notes ORDER BY createdAt ASC")
+    abstract suspend fun getAllNotes(): List<NoteWithDetails>
+
     @Query("SELECT COUNT(*) FROM notes WHERE isTrashed = 1")
     abstract fun observeTrashCount(): Flow<Int>
 

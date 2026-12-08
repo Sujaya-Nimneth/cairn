@@ -1,0 +1,126 @@
+package com.cairn.notes.data.backup
+
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Base64
+
+class BackupCodecTest {
+
+    private val json = Json { prettyPrint = true; encodeDefaults = true }
+    private val passphrase = "backup passphrase 123".toCharArray()
+    private val document = BackupDocument(
+        notes = listOf(
+            BackupNote(
+                id = "note-1",
+                title = "Trip list",
+                body = "Pack light",
+                type = "CHECKLIST",
+                tint = 2,
+                pinned = true,
+                archived = false,
+                trashed = false,
+                createdAt = 100,
+                updatedAt = 200,
+                checklist = listOf(
+                    BackupChecklistItem("passport", checked = true, order = 0),
+                    BackupChecklistItem("charger", checked = false, order = 1),
+                ),
+                labels = listOf("travel", "personal"),
+            ),
+        ),
+        labels = listOf("travel", "personal"),
+    )
+
+    @Test
+    fun `encrypted backup round trips`() {
+        val envelope = BackupCodec.encrypt(document, passphrase.copyOf())
+        val decrypted = BackupCodec.decrypt(envelope, passphrase.copyOf())
+        assertEquals(document.notes.size, decrypted.notes.size)
+        assertEquals("Trip list", decrypted.notes.first().title)
+        assertEquals(2, decrypted.notes.first().checklist.size)
+        assertEquals(listOf("travel", "personal"), decrypted.notes.first().labels)
+    }
+
+    @Test
+    fun `envelope is self describing`() {
+        val envelope = BackupCodec.encrypt(document, passphrase.copyOf())
+        assertTrue(envelope.contains("\"format\": \"cairn-backup\""))
+        assertTrue(envelope.contains("\"algorithm\": \"PBKDF2WithHmacSHA256\""))
+        assertTrue(envelope.contains("\"iterations\": 600000"))
+        assertTrue(envelope.contains("\"algorithm\": \"AES-256-GCM\""))
+        assertTrue(BackupCodec.looksEncrypted(envelope))
+    }
+
+    @Test
+    fun `wrong passphrase fails closed`() {
+        val envelope = BackupCodec.encrypt(document, passphrase.copyOf())
+        assertThrows(BackupDecryptionException::class.java) {
+            BackupCodec.decrypt(envelope, "wrong passphrase".toCharArray())
+        }
+    }
+
+    @Test
+    fun `tampered ciphertext fails closed`() {
+        val envelope = BackupCodec.encrypt(document, passphrase.copyOf())
+        val parsed = json.decodeFromString(EncryptedBackupEnvelope.serializer(), envelope)
+        val blob = Base64.getDecoder().decode(parsed.ciphertext)
+        blob[blob.lastIndex - 1] = (blob[blob.lastIndex - 1].toInt() xor 0x01).toByte()
+        val tampered = parsed.copy(
+            ciphertext = Base64.getEncoder().encodeToString(blob),
+        )
+        assertThrows(BackupDecryptionException::class.java) {
+            BackupCodec.decrypt(
+                json.encodeToString(EncryptedBackupEnvelope.serializer(), tampered),
+                passphrase.copyOf(),
+            )
+        }
+    }
+
+    @Test
+    fun `envelope IV must match ciphertext IV`() {
+        val envelope = BackupCodec.encrypt(document, passphrase.copyOf())
+        val parsed = json.decodeFromString(EncryptedBackupEnvelope.serializer(), envelope)
+        val tampered = parsed.copy(
+            cipher = parsed.cipher.copy(iv = Base64.getEncoder().encodeToString(ByteArray(12))),
+        )
+        assertThrows(BackupFormatException::class.java) {
+            BackupCodec.decrypt(
+                json.encodeToString(EncryptedBackupEnvelope.serializer(), tampered),
+                passphrase.copyOf(),
+            )
+        }
+    }
+
+    @Test
+    fun `kdf downgrade is rejected`() {
+        val envelope = BackupCodec.encrypt(document, passphrase.copyOf())
+        val parsed = json.decodeFromString(EncryptedBackupEnvelope.serializer(), envelope)
+        val tampered = parsed.copy(
+            kdf = parsed.kdf.copy(iterations = 1_000),
+        )
+        assertThrows(BackupFormatException::class.java) {
+            BackupCodec.decrypt(
+                json.encodeToString(EncryptedBackupEnvelope.serializer(), tampered),
+                passphrase.copyOf(),
+            )
+        }
+    }
+
+    @Test
+    fun `plaintext json round trips`() {
+        val text = BackupCodec.encodePlaintext(document)
+        val decoded = BackupCodec.decodePlaintext(text)
+        assertEquals(document.notes.first().title, decoded.notes.first().title)
+        assertEquals(document.labels, decoded.labels)
+    }
+
+    @Test
+    fun `short backup passphrases are rejected`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            BackupCodec.encrypt(document, "short".toCharArray())
+        }
+    }
+}
