@@ -299,6 +299,12 @@ DEK, and emits `Locked`; the navigation host is removed from composition so no s
 retains decrypted state. ViewModels are scoped to the unlocked nav graph and are
 cleared on lock.
 
+System-owned surfaces (SAF file pickers and biometric enrollment prompts) would
+otherwise trip the immediate-lock timer. `VaultSession` exposes a reference-counted
+external-flow guard: background locking is paused while such a surface is open, with a
+hard two-minute timeout that locks the vault if the flow never returns. Screen-off
+still locks immediately, regardless of the guard.
+
 ### 5.5 Screen privacy
 
 `FLAG_SECURE` is applied by default (configurable) via `MainActivity` observing the

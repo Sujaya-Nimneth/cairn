@@ -53,11 +53,12 @@ class MainActivity : FragmentActivity() {
                 DarkMode.LIGHT -> false
                 DarkMode.DARK -> true
             }
+            val effectiveDark = dark || !settings.themePreset.supportsLight
             val secure = settings.secureWindow || lockState != LockState.Unlocked
 
-            SecureWindowEffect(secure = secure, dark = dark)
+            SecureWindowEffect(secure = secure, dark = effectiveDark)
 
-            AstryxTheme(preset = settings.themePreset, darkTheme = dark) {
+            AstryxTheme(preset = settings.themePreset, darkTheme = effectiveDark) {
                 Surface(color = AstryxTheme.colors.backgroundBody) {
                     CairnRoot(lockState = lockState)
                 }

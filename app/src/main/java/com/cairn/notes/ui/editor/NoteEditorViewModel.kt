@@ -312,13 +312,15 @@ class NoteEditorViewModel @Inject constructor(
             createdAt = current.createdAt,
             existing = current.persisted,
         )
-        return runCatching { notesRepository.saveNote(draft) }
-            .onSuccess {
-                _state.update { it.copy(saving = false, persisted = true) }
-            }
-            .onFailure {
-                _state.update { it.copy(saving = false, saveFailed = true) }
-            }
-            .isSuccess
+        return try {
+            notesRepository.saveNote(draft)
+            _state.update { it.copy(saving = false, persisted = true) }
+            true
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            _state.update { it.copy(saving = false, saveFailed = true) }
+            false
+        }
     }
 }

@@ -61,6 +61,10 @@ class VaultSession @Inject constructor(
     private var lastMetadata: VaultMetadata? = null
     private var biometricMetadata: BiometricMetadata? = null
 
+    @Volatile
+    private var externalFlowDepth = 0
+    private var externalFlowTimeoutJob: Job? = null
+
     init {
         scope.launch {
             settingsRepository.settings
@@ -112,7 +116,8 @@ class VaultSession @Inject constructor(
 
     suspend fun unlock(passphrase: CharArray): VaultOutcome = withContext(Dispatchers.Default) {
         try {
-            val metadata = lastMetadata ?: metadataStore.loadVaultMetadata()
+            val metadata = lastMetadata
+                ?: runCatching { metadataStore.loadVaultMetadata() }.getOrNull()
                 ?: return@withContext VaultOutcome.Failure(VaultError.INVALID_VAULT)
             val dek = try {
                 VaultCrypto.unlock(passphrase, metadata)
@@ -141,8 +146,46 @@ class VaultSession @Inject constructor(
         _state.value = if (lastMetadata != null) LockState.Locked else LockState.NoVault
     }
 
+    /**
+     * Keeps the vault unlocked while the user is in a system-owned surface
+     * (SAF picker, biometric prompt). A hard timeout prevents an indefinite
+     * unlock if the flow never returns.
+     */
+    @Synchronized
+    fun beginExternalFlow() {
+        externalFlowDepth++
+        autoLockJob?.cancel()
+        autoLockJob = null
+        externalFlowTimeoutJob?.cancel()
+        externalFlowTimeoutJob = scope.launch {
+            delay(EXTERNAL_FLOW_TIMEOUT_MS)
+            val shouldLock = synchronized(this@VaultSession) {
+                if (externalFlowDepth > 0) {
+                    externalFlowDepth = 0
+                    true
+                } else {
+                    false
+                }
+            }
+            if (shouldLock) lock()
+        }
+    }
+
+    @Synchronized
+    fun endExternalFlow() {
+        externalFlowDepth = (externalFlowDepth - 1).coerceAtLeast(0)
+        if (externalFlowDepth == 0) {
+            externalFlowTimeoutJob?.cancel()
+            externalFlowTimeoutJob = null
+            backgroundedAt = null
+            autoLockJob?.cancel()
+            autoLockJob = null
+        }
+    }
+
     fun onAppBackgrounded() {
         if (_state.value != LockState.Unlocked) return
+        if (externalFlowDepth > 0) return
         backgroundedAt = SystemClock.elapsedRealtime()
         val interval = currentSettings.autoLock
         if (interval == AutoLockInterval.IMMEDIATELY) {
@@ -162,6 +205,7 @@ class VaultSession @Inject constructor(
 
     fun onAppForegrounded() {
         if (_state.value != LockState.Unlocked) return
+        if (externalFlowDepth > 0) return
         autoLockJob?.cancel()
         autoLockJob = null
         val since = backgroundedAt
@@ -250,16 +294,19 @@ class VaultSession @Inject constructor(
     }
 
     suspend fun wipeAllData(): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            lockInternal()
-            runCatching { metadataStore.clearAll() }
-            runCatching { biometricVaultKey.deleteKey() }
-            deleteDatabaseFiles()
-            runCatching { context.cacheDir?.deleteRecursively() }
-            lastMetadata = null
-            biometricMetadata = null
+        lockInternal()
+        val metadataCleared = runCatching { metadataStore.clearAll() }.isSuccess
+        runCatching { biometricVaultKey.deleteKey() }
+        deleteDatabaseFiles()
+        runCatching { context.cacheDir?.deleteRecursively() }
+        lastMetadata = null
+        biometricMetadata = null
+        if (metadataCleared) {
             _state.value = LockState.NoVault
-        }.isSuccess
+            true
+        } else {
+            false
+        }
     }
 
     private suspend fun openWithDek(dek: ByteArray) {
@@ -277,6 +324,9 @@ class VaultSession @Inject constructor(
     private fun lockInternal() {
         autoLockJob?.cancel()
         autoLockJob = null
+        externalFlowTimeoutJob?.cancel()
+        externalFlowTimeoutJob = null
+        externalFlowDepth = 0
         backgroundedAt = null
         runCatching { databaseProvider.close() }
         keyStore.clear()
@@ -292,5 +342,9 @@ class VaultSession @Inject constructor(
         ).forEach { file ->
             if (file.exists()) file.delete()
         }
+    }
+
+    private companion object {
+        const val EXTERNAL_FLOW_TIMEOUT_MS = 120_000L
     }
 }

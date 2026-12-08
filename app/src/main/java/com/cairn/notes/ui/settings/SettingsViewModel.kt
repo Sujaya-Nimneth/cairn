@@ -124,6 +124,14 @@ class SettingsViewModel @Inject constructor(
         vaultSession.lock()
     }
 
+    fun beginExternalFlow() {
+        vaultSession.beginExternalFlow()
+    }
+
+    fun endExternalFlow() {
+        vaultSession.endExternalFlow()
+    }
+
     fun exportEncrypted(uri: Uri, passphrase: String) {
         viewModelScope.launch {
             _state.update { it.copy(working = true, message = null) }
