@@ -38,7 +38,12 @@ class DatabaseProvider @Inject constructor(
 
         // Force the key check now so a bad key fails during unlock, not on the
         // first UI query.
-        opened.openHelper.writableDatabase
+        try {
+            opened.openHelper.writableDatabase
+        } catch (throwable: Throwable) {
+            opened.close()
+            throw throwable
+        }
         database = opened
         return opened
     }
