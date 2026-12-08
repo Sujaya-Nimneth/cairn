@@ -1,0 +1,198 @@
+package com.cairn.notes.data.backup
+
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.nio.charset.StandardCharsets
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+/**
+ * Plaintext portability archive: `manifest.json` (authoritative) plus one
+ * Markdown file per note and a `labels.txt`. Markdown files use a small YAML
+ * frontmatter block and `- [ ]` / `- [x]` checklist lines.
+ */
+object MarkdownArchive {
+
+    private const val MANIFEST = "manifest.json"
+    private const val LABELS = "labels.txt"
+    private const val MAX_TOTAL_BYTES = 50 * 1024 * 1024
+    private const val MAX_ENTRY_BYTES = 8 * 1024 * 1024
+    private val CHECKLIST_LINE = Regex("^\\s*[-*] \\[([ xX])]\\s+(.*)$")
+
+    fun create(document: BackupDocument): ByteArray {
+        val labels = (document.labels + document.notes.flatMap { it.labels })
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val output = ByteArrayOutputStream()
+        ZipOutputStream(output).use { zip ->
+            zip.writeEntry(MANIFEST, BackupCodec.encodePlaintext(document))
+            zip.writeEntry(LABELS, labels.joinToString("\n"))
+            document.notes.forEach { note ->
+                zip.writeEntry("notes/${fileName(note)}", render(note))
+            }
+        }
+        return output.toByteArray()
+    }
+
+    fun parse(bytes: ByteArray): BackupDocument {
+        val entries = linkedMapOf<String, String>()
+        var total = 0
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory) {
+                    val content = zip.readLimited(MAX_ENTRY_BYTES)
+                    total += content.size
+                    if (total > MAX_TOTAL_BYTES) {
+                        throw BackupFormatException("Archive is too large")
+                    }
+                    entries[entry.name] = content.toString(StandardCharsets.UTF_8)
+                }
+                zip.closeEntry()
+                entry = zip.nextEntry
+            }
+        }
+
+        entries[MANIFEST]?.let { manifest ->
+            return BackupCodec.decodePlaintext(manifest)
+        }
+
+        val notes = entries
+            .filterKeys { it.startsWith("notes/") && it.endsWith(".md", ignoreCase = true) }
+            .map { (path, content) -> parseMarkdown(path, content) }
+        val labels = entries[LABELS]
+            ?.lineSequence()
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.distinct()
+            ?.toList()
+            ?: emptyList()
+
+        if (notes.isEmpty() && labels.isEmpty()) {
+            throw BackupFormatException("Archive contains no Cairn notes")
+        }
+        return BackupDocument(notes = notes, labels = labels)
+    }
+
+    private fun render(note: BackupNote): String {
+        val labels = note.labels.joinToString(", ") { it.replace("\n", " ") }
+        val frontmatter = buildString {
+            appendLine("---")
+            appendLine("title: ${note.title.replace("\n", " ")}")
+            appendLine("type: ${note.type}")
+            appendLine("tint: ${note.tint}")
+            appendLine("pinned: ${note.pinned}")
+            appendLine("archived: ${note.archived}")
+            appendLine("trashed: ${note.trashed}")
+            appendLine("created: ${note.createdAt}")
+            appendLine("updated: ${note.updatedAt}")
+            if (note.trashedAt != null) appendLine("trashedAt: ${note.trashedAt}")
+            if (labels.isNotEmpty()) appendLine("labels: $labels")
+            appendLine("---")
+        }
+        val body = buildString {
+            if (note.body.isNotBlank()) {
+                appendLine(note.body.trimEnd())
+                appendLine()
+            }
+            note.checklist.sortedBy { it.order }.forEach { item ->
+                appendLine("- [${if (item.checked) "x" else " "}] ${item.text}")
+            }
+        }
+        return frontmatter + body
+    }
+
+    private fun parseMarkdown(path: String, content: String): BackupNote {
+        val normalized = content.replace("\r\n", "\n")
+        val meta = mutableMapOf<String, String>()
+        var body = normalized
+        if (normalized.startsWith("---\n")) {
+            val end = normalized.indexOf("\n---", startIndex = 4)
+            if (end > 0) {
+                normalized.substring(4, end).lineSequence().forEach { line ->
+                    val colon = line.indexOf(':')
+                    if (colon > 0) {
+                        meta[line.take(colon).trim()] = line.substring(colon + 1).trim()
+                    }
+                }
+                body = normalized.substring(end + 4).trimStart('\n')
+            }
+        }
+
+        val checklist = mutableListOf<BackupChecklistItem>()
+        val textLines = mutableListOf<String>()
+        body.lineSequence().forEach { line ->
+            val match = CHECKLIST_LINE.find(line)
+            if (match != null) {
+                checklist += BackupChecklistItem(
+                    text = match.groupValues[2],
+                    checked = match.groupValues[1].equals("x", ignoreCase = true),
+                    order = checklist.size,
+                )
+            } else {
+                textLines += line
+            }
+        }
+
+        val inferredType = if (checklist.isNotEmpty()) "CHECKLIST" else "TEXT"
+        val type = meta["type"]?.takeIf { it == "TEXT" || it == "CHECKLIST" } ?: inferredType
+        val fallbackTitle = textLines.firstOrNull { it.startsWith("# ") }
+            ?.removePrefix("# ")
+            ?.trim()
+            .orEmpty()
+        val id = path.substringAfterLast('/').removeSuffix(".md").ifBlank { "imported" }
+
+        return BackupNote(
+            id = id,
+            title = meta["title"] ?: fallbackTitle,
+            body = textLines.joinToString("\n").trim(),
+            type = type,
+            tint = meta["tint"]?.toIntOrNull() ?: 0,
+            pinned = meta["pinned"]?.toBooleanStrictOrNull() ?: false,
+            archived = meta["archived"]?.toBooleanStrictOrNull() ?: false,
+            trashed = meta["trashed"]?.toBooleanStrictOrNull() ?: false,
+            createdAt = meta["created"]?.toLongOrNull() ?: System.currentTimeMillis(),
+            updatedAt = meta["updated"]?.toLongOrNull() ?: System.currentTimeMillis(),
+            trashedAt = meta["trashedAt"]?.toLongOrNull(),
+            checklist = if (type == "CHECKLIST") checklist else emptyList(),
+            labels = meta["labels"]
+                ?.split(",")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?: emptyList(),
+        )
+    }
+
+    private fun fileName(note: BackupNote): String {
+        val slug = note.title
+            .lowercase()
+            .replace(Regex("[^a-z0-9]+"), "-")
+            .trim('-')
+            .take(48)
+            .ifBlank { "note" }
+        return "${note.id.take(8)}-$slug.md"
+    }
+
+    private fun ZipOutputStream.writeEntry(name: String, content: String) {
+        putNextEntry(ZipEntry(name))
+        write(content.toByteArray(StandardCharsets.UTF_8))
+        closeEntry()
+    }
+
+    private fun InputStream.readLimited(maxBytes: Int): ByteArray {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(8 * 1024)
+        var total = 0
+        while (true) {
+            val read = read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) throw BackupFormatException("Archive entry is too large")
+            output.write(buffer, 0, read)
+        }
+        return output.toByteArray()
+    }
+}

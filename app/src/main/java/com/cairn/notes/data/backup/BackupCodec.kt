@@ -1,0 +1,192 @@
+package com.cairn.notes.data.backup
+
+import com.cairn.notes.core.crypto.AesGcmCipher
+import com.cairn.notes.core.crypto.CryptoAad
+import com.cairn.notes.core.crypto.DefaultSecureRandomSource
+import com.cairn.notes.core.crypto.KeyDerivation
+import com.cairn.notes.core.crypto.SecureRandomSource
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import java.nio.charset.StandardCharsets
+import java.util.Base64
+import javax.crypto.AEADBadTagException
+
+class BackupFormatException(message: String) : Exception(message)
+class BackupDecryptionException(cause: Throwable) : Exception(cause)
+class BackupVersionException(message: String) : Exception(message)
+
+/**
+ * Encrypted `.enc.json` envelope:
+ *
+ *   { format, version, kdf: { algorithm, iterations, salt }, cipher: { algorithm, iv }, ciphertext }
+ *
+ * The ciphertext is an AES-256-GCM blob (version ‖ IV ‖ ct ‖ tag) with AAD
+ * `cairn:backup:v1`. The envelope's IV is validated against the blob on read.
+ * Every export uses a fresh 32-byte salt and 96-bit IV.
+ */
+object BackupCodec {
+
+    const val MIN_PASSPHRASE_LENGTH = 8
+
+    private val json = Json {
+        prettyPrint = true
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    fun encrypt(
+        document: BackupDocument,
+        passphrase: CharArray,
+        random: SecureRandomSource = DefaultSecureRandomSource(),
+    ): String {
+        require(passphrase.size >= MIN_PASSPHRASE_LENGTH) {
+            "Backup passphrase must be at least $MIN_PASSPHRASE_LENGTH characters"
+        }
+        val salt = KeyDerivation.randomSalt(random)
+        val key = KeyDerivation.deriveKey(
+            passphrase = passphrase,
+            salt = salt,
+            iterations = KeyDerivation.DEFAULT_ITERATIONS,
+        )
+        return try {
+            val plaintext = json.encodeToString(
+                BackupDocument.serializer(),
+                document.copy(format = BackupDocument.FORMAT, version = BackupDocument.VERSION),
+            ).toByteArray(StandardCharsets.UTF_8)
+            val blob = try {
+                AesGcmCipher.encrypt(key, plaintext, CryptoAad.BACKUP, random)
+            } finally {
+                plaintext.fill(0)
+            }
+            val iv = blob.copyOfRange(1, 1 + AesGcmCipher.IV_BYTES)
+            val envelope = EncryptedBackupEnvelope(
+                kdf = BackupKdf(
+                    algorithm = KeyDerivation.ALGORITHM,
+                    iterations = KeyDerivation.DEFAULT_ITERATIONS,
+                    salt = Base64.getEncoder().encodeToString(salt),
+                ),
+                cipher = BackupCipher(
+                    algorithm = "AES-256-GCM",
+                    iv = Base64.getEncoder().encodeToString(iv),
+                ),
+                ciphertext = Base64.getEncoder().encodeToString(blob),
+            )
+            json.encodeToString(EncryptedBackupEnvelope.serializer(), envelope)
+        } finally {
+            key.fill(0)
+        }
+    }
+
+    fun decrypt(envelopeJson: String, passphrase: CharArray): BackupDocument {
+        val envelope = try {
+            json.decodeFromString(EncryptedBackupEnvelope.serializer(), envelopeJson)
+        } catch (error: SerializationException) {
+            throw BackupFormatException("Not a Cairn encrypted backup")
+        } catch (error: IllegalArgumentException) {
+            throw BackupFormatException("Malformed backup envelope")
+        }
+
+        if (envelope.format != EncryptedBackupEnvelope.FORMAT) {
+            throw BackupFormatException("Unexpected backup format")
+        }
+        if (envelope.version != EncryptedBackupEnvelope.VERSION) {
+            throw BackupVersionException("Unsupported backup version ${envelope.version}")
+        }
+        if (envelope.kdf.algorithm != KeyDerivation.ALGORITHM) {
+            throw BackupFormatException("Unsupported KDF")
+        }
+        if (envelope.kdf.iterations < KeyDerivation.DEFAULT_ITERATIONS) {
+            throw BackupFormatException("KDF parameters are below the security floor")
+        }
+        if (envelope.cipher.algorithm != "AES-256-GCM") {
+            throw BackupFormatException("Unsupported cipher")
+        }
+
+        val salt = try {
+            Base64.getDecoder().decode(envelope.kdf.salt)
+        } catch (error: IllegalArgumentException) {
+            throw BackupFormatException("Invalid salt encoding")
+        }
+        val blob = try {
+            Base64.getDecoder().decode(envelope.ciphertext)
+        } catch (error: IllegalArgumentException) {
+            throw BackupFormatException("Invalid ciphertext encoding")
+        }
+        val iv = try {
+            Base64.getDecoder().decode(envelope.cipher.iv)
+        } catch (error: IllegalArgumentException) {
+            throw BackupFormatException("Invalid IV encoding")
+        }
+        if (salt.size != KeyDerivation.SALT_BYTES || iv.size != AesGcmCipher.IV_BYTES) {
+            throw BackupFormatException("Invalid KDF or IV length")
+        }
+        if (blob.size <= 1 + AesGcmCipher.IV_BYTES + AesGcmCipher.TAG_BITS / 8) {
+            throw BackupFormatException("Truncated ciphertext")
+        }
+        val blobIv = blob.copyOfRange(1, 1 + AesGcmCipher.IV_BYTES)
+        if (!blobIv.contentEquals(iv)) {
+            throw BackupFormatException("Envelope IV does not match ciphertext")
+        }
+
+        val key = KeyDerivation.deriveKey(
+            passphrase = passphrase,
+            salt = salt,
+            iterations = envelope.kdf.iterations,
+        )
+        return try {
+            val plaintext = try {
+                AesGcmCipher.decrypt(key, blob, CryptoAad.BACKUP)
+            } catch (error: AEADBadTagException) {
+                throw BackupDecryptionException(error)
+            } catch (error: IllegalArgumentException) {
+                throw BackupFormatException("Malformed ciphertext")
+            }
+            try {
+                val document = json.decodeFromString(
+                    BackupDocument.serializer(),
+                    plaintext.toString(StandardCharsets.UTF_8),
+                )
+                if (document.format != BackupDocument.FORMAT) {
+                    throw BackupFormatException("Unexpected document format")
+                }
+                if (document.version > BackupDocument.VERSION) {
+                    throw BackupVersionException("Unsupported document version ${document.version}")
+                }
+                document
+            } catch (error: SerializationException) {
+                throw BackupFormatException("Backup content is not a Cairn document")
+            } catch (error: IllegalArgumentException) {
+                throw BackupFormatException("Malformed backup content")
+            } finally {
+                plaintext.fill(0)
+            }
+        } finally {
+            key.fill(0)
+        }
+    }
+
+    fun decodePlaintext(jsonText: String): BackupDocument {
+        val document = try {
+            json.decodeFromString(BackupDocument.serializer(), jsonText)
+        } catch (error: SerializationException) {
+            throw BackupFormatException("Not a Cairn JSON backup")
+        } catch (error: IllegalArgumentException) {
+            throw BackupFormatException("Malformed JSON backup")
+        }
+        if (document.format != BackupDocument.FORMAT) {
+            throw BackupFormatException("Unexpected document format")
+        }
+        if (document.version > BackupDocument.VERSION) {
+            throw BackupVersionException("Unsupported document version ${document.version}")
+        }
+        return document
+    }
+
+    fun encodePlaintext(document: BackupDocument): String = json.encodeToString(
+        BackupDocument.serializer(),
+        document.copy(format = BackupDocument.FORMAT, version = BackupDocument.VERSION),
+    )
+
+    fun looksEncrypted(text: String): Boolean =
+        text.contains("\"format\"") && text.contains(EncryptedBackupEnvelope.FORMAT)
+}
