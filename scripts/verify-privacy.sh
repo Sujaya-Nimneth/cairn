@@ -7,8 +7,8 @@ MANIFEST="$ROOT/app/src/main/AndroidManifest.xml"
 
 fail=0
 
-if grep -q 'android.permission.INTERNET' "$MANIFEST"; then
-  echo "FAIL: INTERNET permission declared in AndroidManifest.xml"
+if grep -Eq '<uses-permission[^>]*android\.permission\.(INTERNET|ACCESS_NETWORK_STATE|CHANGE_NETWORK_STATE|ACCESS_WIFI_STATE)' "$MANIFEST"; then
+  echo "FAIL: network permission declared in AndroidManifest.xml"
   fail=1
 fi
 

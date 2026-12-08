@@ -188,5 +188,5 @@ object BackupCodec {
     )
 
     fun looksEncrypted(text: String): Boolean =
-        text.contains("\"format\"") && text.contains(EncryptedBackupEnvelope.FORMAT)
+        Regex("\"format\"\\s*:\\s*\"${EncryptedBackupEnvelope.FORMAT}\"").containsMatchIn(text)
 }

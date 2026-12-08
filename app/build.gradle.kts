@@ -54,6 +54,13 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+
+    lint {
+        // The lifecycle 2.9 detector is incompatible with Kotlin 2.2 analysis
+        // APIs in this toolchain; it crashes before reporting anything.
+        disable += "NullSafeMutableLiveData"
+        abortOnError = true
+    }
 }
 
 kotlin {
