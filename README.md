@@ -77,6 +77,23 @@ The unit suite covers KDF determinism and salt uniqueness, AES-256-GCM round tri
 tamper detection, vault re-wrap, key-store zeroization, auto-lock boundaries, backup
 envelope tampering, Markdown archive round trips, Markdown preview rendering, and checklist ordering.
 
+### Runtime smoke test
+
+Exercised on a headless AOSP ATD API 35 arm64 emulator through UIAutomator and logcat:
+
+- Created a vault (PBKDF2 + SQLCipher), created Markdown and checklist notes, and
+  verified autosave/persistence across a manual lock and unlock.
+- Verified completed checklist items move to the bottom and expose a checked state.
+- Searched notes (including a no-match state), created/assigned a label, filtered by
+  label, navigated Archive and Trash, restored a trashed note, and switched themes
+  with the choice persisted in DataStore.
+- Verified immediate auto-lock on background, FLAG_SECURE on the locked window, and
+  graceful handling when the system has no SAF file picker.
+- Wiped all data and confirmed the app returned to first-run state with the database
+  directory empty and DataStore cleared.
+- Pulled the live database and WAL: the header was random (not `SQLite format 3`) and
+  `grep` found no note title or body plaintext in either file.
+
 ## Project layout
 
 ```

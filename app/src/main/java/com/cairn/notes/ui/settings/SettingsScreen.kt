@@ -1,5 +1,6 @@
 package com.cairn.notes.ui.settings
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -154,6 +155,15 @@ fun SettingsScreen(
     ) { uri ->
         viewModel.endExternalFlow()
         if (uri != null) viewModel.importPlaintext(uri)
+    }
+
+    val launchFilePicker: (() -> Unit) -> Unit = { action ->
+        try {
+            viewModel.beginExternalFlow()
+            action()
+        } catch (error: ActivityNotFoundException) {
+            viewModel.onFilePickerUnavailable()
+        }
     }
 
     Column(
@@ -396,8 +406,9 @@ fun SettingsScreen(
                     supporting = stringResource(R.string.settings_export_encrypted_supporting),
                     onClick = {
                         viewModel.clearMessage()
-                        viewModel.beginExternalFlow()
-                        encryptedExportLauncher.launch("cairn-backup-$dateStamp.enc.json")
+                        launchFilePicker {
+                            encryptedExportLauncher.launch("cairn-backup-$dateStamp.enc.json")
+                        }
                     },
                 )
                 SettingsActionRow(
@@ -406,8 +417,9 @@ fun SettingsScreen(
                     supporting = stringResource(R.string.settings_export_json_supporting),
                     onClick = {
                         viewModel.clearMessage()
-                        viewModel.beginExternalFlow()
-                        jsonExportLauncher.launch("cairn-backup-$dateStamp.json")
+                        launchFilePicker {
+                            jsonExportLauncher.launch("cairn-backup-$dateStamp.json")
+                        }
                     },
                 )
                 SettingsActionRow(
@@ -416,8 +428,9 @@ fun SettingsScreen(
                     supporting = stringResource(R.string.settings_export_markdown_supporting),
                     onClick = {
                         viewModel.clearMessage()
-                        viewModel.beginExternalFlow()
-                        markdownExportLauncher.launch("cairn-notes-$dateStamp.zip")
+                        launchFilePicker {
+                            markdownExportLauncher.launch("cairn-notes-$dateStamp.zip")
+                        }
                     },
                 )
                 SettingsActionRow(
@@ -426,10 +439,11 @@ fun SettingsScreen(
                     supporting = stringResource(R.string.settings_export_encrypted_supporting),
                     onClick = {
                         viewModel.clearMessage()
-                        viewModel.beginExternalFlow()
-                        encryptedImportLauncher.launch(
-                            arrayOf("application/json", "application/octet-stream"),
-                        )
+                        launchFilePicker {
+                            encryptedImportLauncher.launch(
+                                arrayOf("application/json", "application/octet-stream"),
+                            )
+                        }
                     },
                 )
                 SettingsActionRow(
@@ -438,15 +452,16 @@ fun SettingsScreen(
                     supporting = stringResource(R.string.settings_export_json_supporting),
                     onClick = {
                         viewModel.clearMessage()
-                        viewModel.beginExternalFlow()
-                        plaintextImportLauncher.launch(
-                            arrayOf(
-                                "application/json",
-                                "application/zip",
-                                "application/octet-stream",
-                                "text/plain",
-                            ),
-                        )
+                        launchFilePicker {
+                            plaintextImportLauncher.launch(
+                                arrayOf(
+                                    "application/json",
+                                    "application/zip",
+                                    "application/octet-stream",
+                                    "text/plain",
+                                ),
+                            )
+                        }
                     },
                 )
 
@@ -896,6 +911,7 @@ private fun SettingsViewModel.Message.text(): String = when (this) {
     SettingsViewModel.Message.UnsupportedVersion -> stringResource(R.string.settings_import_unsupported)
     SettingsViewModel.Message.ImportIo -> stringResource(R.string.settings_import_io)
     SettingsViewModel.Message.ImportFailed -> stringResource(R.string.settings_import_failed)
+    SettingsViewModel.Message.FilePickerUnavailable -> stringResource(R.string.settings_file_picker_unavailable)
     SettingsViewModel.Message.BiometricFailed -> stringResource(R.string.vault_error_biometric)
     SettingsViewModel.Message.WipeFailed -> stringResource(R.string.settings_wipe_failed)
 }

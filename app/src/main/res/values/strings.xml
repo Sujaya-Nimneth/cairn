@@ -184,6 +184,7 @@
     <string name="settings_import_invalid">This file is not a valid Cairn backup.</string>
     <string name="settings_import_unsupported">This backup version is not supported.</string>
     <string name="settings_import_io">Could not read the selected file.</string>
+    <string name="settings_file_picker_unavailable">No system file picker is available on this device.</string>
     <string name="settings_plaintext_warning_title">Export plaintext?</string>
     <string name="settings_plaintext_warning_message">The exported file is not encrypted. Anyone who can read the file can read your notes.</string>
     <string name="settings_plaintext_export_action">Export anyway</string>

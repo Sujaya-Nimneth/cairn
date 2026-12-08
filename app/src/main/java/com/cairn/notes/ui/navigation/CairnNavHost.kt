@@ -54,7 +54,6 @@ fun CairnNavHost() {
                 onNavigateMode = { newMode ->
                     navController.navigate(Destinations.notes(newMode)) {
                         popUpTo(navController.graph.startDestinationId) { inclusive = false }
-                        launchSingleTop = true
                     }
                 },
             )
