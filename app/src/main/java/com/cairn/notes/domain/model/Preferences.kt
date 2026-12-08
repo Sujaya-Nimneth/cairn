@@ -35,5 +35,4 @@ data class AppSettings(
     val autoLock: AutoLockInterval = AutoLockInterval.IMMEDIATELY,
     val secureWindow: Boolean = true,
     val biometricEnabled: Boolean = false,
-    val onboardingComplete: Boolean = false,
 )
