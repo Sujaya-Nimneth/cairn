@@ -1,5 +1,77 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<p align="center"><img src="assets/icon.svg" width="88" height="88" alt="Cairn icon"></p>
 
-# cairn
+<h1 align="center">Cairn</h1>
 
-Created in [T3 Code](https://t3.codes).
+<p align="center">A privacy-first, offline-only notes app for Android.<br/>
+Kotlin · Jetpack Compose · Room + SQLCipher · Astryx design tokens</p>
+
+---
+
+Cairn is a Google Keep–style capture app with a zero-network, zero-knowledge vault.
+Notes, checklists, and labels live in an AES-256 SQLCipher database. The vault key is
+derived from your passphrase with PBKDF2-HMAC-SHA256 (600,000 iterations) and exists
+only in memory while the app is unlocked. There is no `INTERNET` permission, no
+analytics, and no crash reporting — by design, not by configuration.
+
+## Features
+
+- Quick capture bar and expanding FAB for text notes or checklists
+- Masonry grid (2 columns on phones, 3–4 on tablets) with Pinned / Others sections and
+  a single-column list toggle
+- Markdown-friendly text notes with debounced autosave
+- Checklists with completed-last ordering, strikethrough, and long-press drag reorder
+- Labels with drawer filtering; archive and trash with restore / permanent delete
+- Instant offline search across titles, bodies, checklist items, and labels
+- Filter chips for color, label, and note type
+- 10 theme-aware note tints; five Astryx presets (Neutral, Stone, Matcha, Butter,
+  dark-only Gothic) with light/dark/system mode
+- Vault lock with passphrase, optional biometric unlock, manual lock, and auto-lock
+  (immediate / 1 / 5 / 15 minutes)
+- Encrypted `.enc.json` backups, plaintext JSON, and Markdown zip export/import via SAF
+- Wipe-all-data panic action that removes the DB, preferences, and Keystore keys
+- `FLAG_SECURE` on by default
+
+## Privacy posture
+
+| Control | Implementation |
+| --- | --- |
+| No network | `INTERNET` permission is absent from the manifest |
+| Encrypted DB | Room + SQLCipher, random 256-bit DEK |
+| Key wrapping | PBKDF2-HMAC-SHA256 600k + AES-256-GCM |
+| Biometrics | Android Keystore `CryptoObject`, auth-per-use |
+| Screen privacy | `FLAG_SECURE` + recents preview disabled |
+| No cloud backup | `allowBackup=false` + extraction rules |
+| No telemetry | No analytics/crash SDKs; dependency allowlist |
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
+[docs/SECURITY.md](docs/SECURITY.md) for the full design and threat model.
+
+## Build
+
+Requirements: JDK 21, Android SDK 35, Android Studio (or command-line tools).
+
+```bash
+./gradlew :app:assembleDebug
+./gradlew :app:testDebugUnitTest
+./scripts/verify-privacy.sh
+```
+
+The debug APK lands in `app/build/outputs/apk/debug/`.
+
+## Project layout
+
+```
+app/src/main/java/com/cairn/notes
+├── core/crypto      KDF, AES-GCM, zeroizable key store
+├── core/session     Vault state machine, auto-lock policy
+├── data             Room/SQLCipher, DataStore, SAF backups
+├── domain           models + repository contracts
+├── di               Hilt modules
+└── ui/design/astryx tokens, themes, and Compose primitives
+```
+
+## License
+
+Source is provided as-is for review and personal use. The Astryx name and design
+system belong to Meta; this project is an independent Compose port of its public
+token semantics, not an official Astryx package.
