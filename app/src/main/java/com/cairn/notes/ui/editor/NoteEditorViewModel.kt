@@ -3,6 +3,7 @@ package com.cairn.notes.ui.editor
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.cairn.notes.core.crypto.VaultLockedException
 import com.cairn.notes.domain.model.ChecklistItem
 import com.cairn.notes.domain.model.Label
 import com.cairn.notes.domain.model.NoteDraft
@@ -13,7 +14,10 @@ import com.cairn.notes.domain.repository.LabelsRepository
 import com.cairn.notes.domain.repository.NotesRepository
 import com.cairn.notes.ui.navigation.Destinations
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +25,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 import javax.inject.Inject
 
@@ -90,7 +96,10 @@ class NoteEditorViewModel @Inject constructor(
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
 
-    private var saveJob: Job? = null
+    private val saveMutex = Mutex()
+    private var debounceJob: Job? = null
+    private var editRevision = 0L
+    private var savedRevision = 0L
 
     init {
         viewModelScope.launch {
@@ -135,22 +144,22 @@ class NoteEditorViewModel @Inject constructor(
 
     fun onTitleChange(value: String) {
         _state.update { it.copy(title = value) }
-        scheduleSave()
+        markEdited()
     }
 
     fun onBodyChange(value: String) {
         _state.update { it.copy(body = value) }
-        scheduleSave()
+        markEdited()
     }
 
     fun togglePin() {
         _state.update { it.copy(pinned = !it.pinned) }
-        scheduleSave()
+        markEdited()
     }
 
     fun setTint(tint: NoteTint) {
         _state.update { it.copy(tint = tint) }
-        scheduleSave()
+        markEdited()
     }
 
     fun toggleLabel(labelId: String) {
@@ -165,7 +174,7 @@ class NoteEditorViewModel @Inject constructor(
                 labelError = null,
             )
         }
-        scheduleSave()
+        markEdited()
     }
 
     fun addLabel(name: String) {
@@ -187,7 +196,7 @@ class NoteEditorViewModel @Inject constructor(
                         labelError = null,
                     )
                 }
-                scheduleSave()
+                markEdited()
             }
         }
     }
@@ -204,7 +213,7 @@ class NoteEditorViewModel @Inject constructor(
                 },
             )
         }
-        scheduleSave()
+        markEdited()
     }
 
     fun toggleChecklistItem(itemId: String) {
@@ -214,7 +223,7 @@ class NoteEditorViewModel @Inject constructor(
             }
             current.copy(checklist = NoteOrdering.completedLast(toggled))
         }
-        scheduleSave()
+        markEdited()
     }
 
     fun addChecklistItem() {
@@ -223,7 +232,7 @@ class NoteEditorViewModel @Inject constructor(
                 checklist = current.checklist + ChecklistItem(sortOrder = current.checklist.size),
             )
         }
-        scheduleSave()
+        markEdited()
     }
 
     fun removeChecklistItem(itemId: String) {
@@ -234,7 +243,7 @@ class NoteEditorViewModel @Inject constructor(
                 checklist = remaining.ifEmpty { listOf(ChecklistItem()) },
             )
         }
-        scheduleSave()
+        markEdited()
     }
 
     fun moveChecklistItem(itemId: String, direction: Int) {
@@ -249,19 +258,19 @@ class NoteEditorViewModel @Inject constructor(
                 )
             }
         }
-        scheduleSave()
+        markEdited()
     }
 
     fun saveThenExit(onDone: () -> Unit) {
         viewModelScope.launch {
-            saveJob?.cancel()
+            cancelPendingSave()
             if (saveNow()) onDone()
         }
     }
 
     fun archiveAndExit(onDone: () -> Unit) {
         viewModelScope.launch {
-            saveJob?.cancel()
+            cancelPendingSave()
             if (!saveNow()) return@launch
             val target = !_state.value.archived
             if (_state.value.persisted || _state.value.hasContent) {
@@ -273,7 +282,7 @@ class NoteEditorViewModel @Inject constructor(
 
     fun trashAndExit(onDone: () -> Unit) {
         viewModelScope.launch {
-            saveJob?.cancel()
+            cancelPendingSave()
             if (!saveNow()) return@launch
             if (_state.value.persisted || _state.value.hasContent) {
                 notesRepository.trash(noteId)
@@ -282,19 +291,59 @@ class NoteEditorViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Persists pending edits immediately, bypassing the debounce window.
+     * Called when the app leaves the foreground so a vault lock cannot race
+     * the 450 ms debounce and drop the last keystrokes.
+     */
+    fun flushSave() {
+        cancelPendingSave()
+        if (!hasUnsavedChanges()) return
+        viewModelScope.launch { saveNow() }
+    }
+
+    private fun markEdited() {
+        editRevision++
+        scheduleSave()
+    }
+
     private fun scheduleSave() {
-        saveJob?.cancel()
-        saveJob = viewModelScope.launch {
-            delay(450)
+        debounceJob?.cancel()
+        debounceJob = viewModelScope.launch {
+            delay(SAVE_DEBOUNCE_MS)
             saveNow()
         }
     }
 
-    private suspend fun saveNow(): Boolean {
-        val current = _state.value
-        if (current.loading || current.missing || current.isTrashed) return true
-        if (!current.hasContent && !current.persisted) return true
+    private fun cancelPendingSave() {
+        debounceJob?.cancel()
+        debounceJob = null
+    }
 
+    private fun hasUnsavedChanges(): Boolean {
+        val current = _state.value
+        if (current.loading || current.missing || current.isTrashed) return false
+        if (!current.persisted) return current.hasContent
+        return editRevision > savedRevision
+    }
+
+    override fun onCleared() {
+        cancelPendingSave()
+        if (!hasUnsavedChanges()) return
+        // viewModelScope is cancelled before onCleared runs, so use a short
+        // non-cancellable scope. If the vault locked first the DB is closed
+        // and saveNow fails closed on VaultLockedException.
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            saveNow()
+        }
+    }
+
+    private suspend fun saveNow(): Boolean = saveMutex.withLock {
+        val current = _state.value
+        if (current.loading || current.missing || current.isTrashed) return@withLock true
+        if (!current.hasContent && !current.persisted) return@withLock true
+
+        val revision = editRevision
         _state.update { it.copy(saving = true, saveFailed = false) }
         val checklist = current.checklist
             .filter { it.text.isNotBlank() }
@@ -312,15 +361,25 @@ class NoteEditorViewModel @Inject constructor(
             createdAt = current.createdAt,
             existing = current.persisted,
         )
-        return try {
+        try {
             notesRepository.saveNote(draft)
+            savedRevision = maxOf(savedRevision, revision)
             _state.update { it.copy(saving = false, persisted = true) }
             true
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
+        } catch (error: VaultLockedException) {
+            // The vault locked while the debounce was pending; fail closed
+            // without overwriting the UI with a spurious save error.
+            _state.update { it.copy(saving = false) }
+            false
         } catch (error: Throwable) {
             _state.update { it.copy(saving = false, saveFailed = true) }
             false
         }
+    }
+
+    private companion object {
+        const val SAVE_DEBOUNCE_MS = 450L
     }
 }
