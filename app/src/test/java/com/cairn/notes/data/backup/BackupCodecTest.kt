@@ -110,6 +110,21 @@ class BackupCodecTest {
     }
 
     @Test
+    fun `kdf iteration explosion is rejected`() {
+        val envelope = BackupCodec.encrypt(document, passphrase.copyOf())
+        val parsed = json.decodeFromString(EncryptedBackupEnvelope.serializer(), envelope)
+        val tampered = parsed.copy(
+            kdf = parsed.kdf.copy(iterations = BackupCodec.MAX_ITERATIONS + 1),
+        )
+        assertThrows(BackupFormatException::class.java) {
+            BackupCodec.decrypt(
+                json.encodeToString(EncryptedBackupEnvelope.serializer(), tampered),
+                passphrase.copyOf(),
+            )
+        }
+    }
+
+    @Test
     fun `plaintext json round trips`() {
         val text = BackupCodec.encodePlaintext(document)
         val decoded = BackupCodec.decodePlaintext(text)

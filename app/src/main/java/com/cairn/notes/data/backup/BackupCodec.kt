@@ -27,6 +27,7 @@ class BackupVersionException(message: String) : Exception(message)
 object BackupCodec {
 
     const val MIN_PASSPHRASE_LENGTH = 8
+    const val MAX_ITERATIONS = 5_000_000
 
     private val json = Json {
         prettyPrint = true
@@ -97,6 +98,9 @@ object BackupCodec {
         }
         if (envelope.kdf.iterations < KeyDerivation.DEFAULT_ITERATIONS) {
             throw BackupFormatException("KDF parameters are below the security floor")
+        }
+        if (envelope.kdf.iterations > MAX_ITERATIONS) {
+            throw BackupFormatException("KDF parameters exceed the supported maximum")
         }
         if (envelope.cipher.algorithm != "AES-256-GCM") {
             throw BackupFormatException("Unsupported cipher")
