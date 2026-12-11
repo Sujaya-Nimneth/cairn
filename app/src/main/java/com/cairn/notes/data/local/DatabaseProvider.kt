@@ -47,6 +47,7 @@ class DatabaseProvider @Inject constructor(
             CairnDatabase.NAME,
         )
             .openHelperFactory(factory)
+            .addMigrations(CairnDatabase.MIGRATION_1_2)
             .build()
 
         // Force the key check now so a bad key fails during unlock, not on the
