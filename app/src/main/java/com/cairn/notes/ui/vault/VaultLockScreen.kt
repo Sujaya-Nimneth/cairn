@@ -74,6 +74,7 @@ fun VaultLockScreen(
     val sessionText = when (state.error) {
         VaultError.INCORRECT_PASSPHRASE -> stringResource(R.string.vault_error_incorrect)
         VaultError.INVALID_VAULT -> stringResource(R.string.vault_error_invalid)
+        VaultError.WEAK_PASSPHRASE -> stringResource(R.string.vault_error_too_short)
         VaultError.BIOMETRIC_UNAVAILABLE -> stringResource(R.string.vault_biometric_unavailable)
         VaultError.BIOMETRIC_FAILED -> stringResource(R.string.vault_error_biometric)
         VaultError.STORAGE -> stringResource(R.string.vault_error_storage)

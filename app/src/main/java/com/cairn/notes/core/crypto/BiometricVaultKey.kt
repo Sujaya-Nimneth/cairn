@@ -14,6 +14,12 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.inject.Inject
 
+/** A freshly generated enrollment key and the cipher authorized by BiometricPrompt. */
+data class EnrollmentCipher(
+    val alias: String,
+    val cipher: Cipher,
+)
+
 /**
  * Android Keystore wrapper used for biometric unlock.
  *
@@ -23,13 +29,18 @@ import javax.inject.Inject
  */
 interface BiometricVaultKey {
     fun isSupported(): Boolean
-    fun hasKey(): Boolean
-    fun createKey()
-    fun deleteKey()
-    fun prepareEncryptCipher(): Cipher
-    fun prepareDecryptCipher(iv: ByteArray): Cipher
-    fun wrapDek(cipher: Cipher, dek: ByteArray): BiometricMetadata
+    fun hasKey(alias: String): Boolean
+
+    /**
+     * Creates a key under the inactive alias so an existing enrollment keeps
+     * working until the new one is successfully wrapped and persisted.
+     */
+    fun prepareEnrollmentCipher(activeAlias: String?): EnrollmentCipher
+    fun prepareDecryptCipher(alias: String, iv: ByteArray): Cipher
+    fun wrapDek(cipher: Cipher, dek: ByteArray, alias: String): BiometricMetadata
     fun unwrapDek(cipher: Cipher, metadata: BiometricMetadata): ByteArray
+    fun deleteKey(alias: String)
+    fun deleteAllKeys()
 }
 
 class AndroidBiometricVaultKey @Inject constructor(
@@ -37,7 +48,9 @@ class AndroidBiometricVaultKey @Inject constructor(
 ) : BiometricVaultKey {
 
     companion object {
-        const val ALIAS = "cairn.biometric.v1"
+        const val ALIAS_V1 = "cairn.biometric.v1"
+        const val ALIAS_V2 = "cairn.biometric.v2"
+        private val KNOWN_ALIASES = setOf(ALIAS_V1, ALIAS_V2)
         private const val KEYSTORE = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val TAG_BITS = 128
@@ -52,12 +65,69 @@ class AndroidBiometricVaultKey @Inject constructor(
 
     override fun isSupported(): Boolean = canAuthenticate(context)
 
-    override fun hasKey(): Boolean = keyStore.containsAlias(ALIAS)
+    override fun hasKey(alias: String): Boolean =
+        alias in KNOWN_ALIASES && keyStore.containsAlias(alias)
 
-    override fun createKey() {
-        deleteKey()
+    override fun prepareEnrollmentCipher(activeAlias: String?): EnrollmentCipher {
+        // Toggle aliases so the live key is never deleted before the new
+        // enrollment succeeds. With no active alias, V1 is the staging slot.
+        val target = if (activeAlias == ALIAS_V1) ALIAS_V2 else ALIAS_V1
+        createKey(target)
+        val cipher = Cipher.getInstance(TRANSFORMATION).apply {
+            init(Cipher.ENCRYPT_MODE, secretKey(target))
+        }
+        return EnrollmentCipher(alias = target, cipher = cipher)
+    }
+
+    override fun prepareDecryptCipher(alias: String, iv: ByteArray): Cipher =
+        Cipher.getInstance(TRANSFORMATION).apply {
+            init(
+                Cipher.DECRYPT_MODE,
+                secretKey(alias),
+                GCMParameterSpec(TAG_BITS, iv),
+            )
+        }
+
+    /**
+     * Runs after the biometric prompt authorizes [cipher]. AAD is applied
+     * post-authentication so no operation touches the key before the prompt.
+     */
+    override fun wrapDek(cipher: Cipher, dek: ByteArray, alias: String): BiometricMetadata {
+        require(alias in KNOWN_ALIASES) { "Unknown biometric key alias" }
+        cipher.updateAAD(CryptoAad.BIOMETRIC)
+        val wrapped = cipher.doFinal(dek)
+        return BiometricMetadata(
+            alias = alias,
+            iv = cipher.iv,
+            wrappedDek = wrapped,
+        )
+    }
+
+    /** Runs after the biometric prompt authorizes [cipher]. */
+    override fun unwrapDek(cipher: Cipher, metadata: BiometricMetadata): ByteArray {
+        require(metadata.alias in KNOWN_ALIASES) { "Unknown biometric key alias" }
+        cipher.updateAAD(CryptoAad.BIOMETRIC)
+        val dek = cipher.doFinal(metadata.wrappedDek)
+        require(dek.size == AesGcmCipher.KEY_BYTES) { "Invalid biometric-wrapped key" }
+        return dek
+    }
+
+    override fun deleteKey(alias: String) {
+        if (alias in KNOWN_ALIASES && keyStore.containsAlias(alias)) {
+            keyStore.deleteEntry(alias)
+        }
+    }
+
+    override fun deleteAllKeys() {
+        KNOWN_ALIASES.forEach { alias ->
+            if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
+        }
+    }
+
+    private fun createKey(alias: String) {
+        deleteKey(alias)
         val builder = KeyGenParameterSpec.Builder(
-            ALIAS,
+            alias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
         )
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -79,49 +149,9 @@ class AndroidBiometricVaultKey @Inject constructor(
         }
     }
 
-    override fun deleteKey() {
-        if (keyStore.containsAlias(ALIAS)) {
-            keyStore.deleteEntry(ALIAS)
-        }
-    }
-
-    override fun prepareEncryptCipher(): Cipher =
-        Cipher.getInstance(TRANSFORMATION).apply {
-            init(Cipher.ENCRYPT_MODE, secretKey())
-        }
-
-    override fun prepareDecryptCipher(iv: ByteArray): Cipher =
-        Cipher.getInstance(TRANSFORMATION).apply {
-            init(
-                Cipher.DECRYPT_MODE,
-                secretKey(),
-                GCMParameterSpec(TAG_BITS, iv),
-            )
-        }
-
-    /**
-     * Runs after the biometric prompt authorizes [cipher]. AAD is applied
-     * post-authentication so no operation touches the key before the prompt.
-     */
-    override fun wrapDek(cipher: Cipher, dek: ByteArray): BiometricMetadata {
-        cipher.updateAAD(CryptoAad.BIOMETRIC)
-        val wrapped = cipher.doFinal(dek)
-        return BiometricMetadata(
-            alias = ALIAS,
-            iv = cipher.iv,
-            wrappedDek = wrapped,
-        )
-    }
-
-    /** Runs after the biometric prompt authorizes [cipher]. */
-    override fun unwrapDek(cipher: Cipher, metadata: BiometricMetadata): ByteArray {
-        cipher.updateAAD(CryptoAad.BIOMETRIC)
-        val dek = cipher.doFinal(metadata.wrappedDek)
-        require(dek.size == AesGcmCipher.KEY_BYTES) { "Invalid biometric-wrapped key" }
-        return dek
-    }
-
-    private fun secretKey(): SecretKey =
-        (keyStore.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
+    private fun secretKey(alias: String): SecretKey {
+        require(alias in KNOWN_ALIASES) { "Unknown biometric key alias" }
+        return (keyStore.getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.secretKey
             ?: error("Biometric key is missing")
+    }
 }

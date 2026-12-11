@@ -3,6 +3,8 @@ package com.cairn.notes.ui.settings
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.cairn.notes.core.session.VaultError
+import com.cairn.notes.core.session.VaultOutcome
 import com.cairn.notes.core.session.VaultSession
 import com.cairn.notes.domain.model.AppSettings
 import com.cairn.notes.domain.model.AutoLockInterval
@@ -41,6 +43,10 @@ class SettingsViewModel @Inject constructor(
         data object FilePickerUnavailable : Message
         data object BiometricFailed : Message
         data object WipeFailed : Message
+        data object PassphraseChanged : Message
+        data object PassphraseTooShort : Message
+        data object CurrentPassphraseIncorrect : Message
+        data object PassphraseChangeFailed : Message
     }
 
     data class UiState(
@@ -103,11 +109,10 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun onBiometricEnrollmentFailed() {
-        viewModelScope.launch {
-            vaultSession.disableBiometric()
-            refreshBiometric()
-            _state.update { it.copy(message = Message.BiometricFailed) }
-        }
+        // Discard only the staged key; a previously enrolled key stays valid.
+        vaultSession.cancelBiometricEnrollment()
+        refreshBiometric()
+        _state.update { it.copy(message = Message.BiometricFailed) }
     }
 
     fun onBiometricUnavailable() {
@@ -123,6 +128,26 @@ class SettingsViewModel @Inject constructor(
 
     fun lockNow() {
         vaultSession.lock()
+    }
+
+    fun changePassphrase(current: String, new: String) {
+        if (_state.value.working) return
+        _state.update { it.copy(working = true, message = null) }
+        viewModelScope.launch {
+            val outcome = vaultSession.changePassphrase(
+                currentPassphrase = current.toCharArray(),
+                newPassphrase = new.toCharArray(),
+            )
+            val message = when (outcome) {
+                VaultOutcome.Success -> Message.PassphraseChanged
+                is VaultOutcome.Failure -> when (outcome.error) {
+                    VaultError.INCORRECT_PASSPHRASE -> Message.CurrentPassphraseIncorrect
+                    VaultError.WEAK_PASSPHRASE -> Message.PassphraseTooShort
+                    else -> Message.PassphraseChangeFailed
+                }
+            }
+            _state.update { it.copy(working = false, message = message) }
+        }
     }
 
     fun beginExternalFlow() {
