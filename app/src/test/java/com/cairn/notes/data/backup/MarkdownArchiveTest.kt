@@ -94,6 +94,45 @@ class MarkdownArchiveTest {
     }
 
     @Test
+    fun `archives with too many entries are rejected`() {
+        val zip = ByteArrayOutputStream()
+        ZipOutputStream(zip).use { output ->
+            repeat(MarkdownArchive.MAX_ENTRIES + 1) { index ->
+                output.putNextEntry(ZipEntry("notes/$index.md"))
+                output.write("x".toByteArray(StandardCharsets.UTF_8))
+                output.closeEntry()
+            }
+        }
+        org.junit.Assert.assertThrows(BackupFormatException::class.java) {
+            MarkdownArchive.parse(zip.toByteArray())
+        }
+    }
+
+    @Test
+    fun `path traversal entries are rejected`() {
+        listOf(
+            "../evil.md",
+            "/absolute.md",
+            "\\absolute.md",
+            "notes/../../evil.md",
+        ).forEach { name ->
+            val zip = ByteArrayOutputStream()
+            ZipOutputStream(zip).use { output ->
+                output.putNextEntry(ZipEntry(name))
+                output.write("boom".toByteArray(StandardCharsets.UTF_8))
+                output.closeEntry()
+            }
+            val error = org.junit.Assert.assertThrows(BackupFormatException::class.java) {
+                MarkdownArchive.parse(zip.toByteArray())
+            }
+            assertTrue(
+                "Expected unsafe path rejection for $name",
+                error.message.orEmpty().contains("unsafe"),
+            )
+        }
+    }
+
+    @Test
     fun `empty archives are rejected`() {
         val zip = ByteArrayOutputStream()
         ZipOutputStream(zip).use { output ->
