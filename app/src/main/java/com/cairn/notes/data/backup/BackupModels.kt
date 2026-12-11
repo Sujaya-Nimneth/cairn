@@ -51,7 +51,7 @@ data class EncryptedBackupEnvelope(
 ) {
     companion object {
         const val FORMAT = "cairn-backup"
-        const val VERSION = 1
+        const val VERSION = 2
     }
 }
 

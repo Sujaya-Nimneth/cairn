@@ -67,6 +67,7 @@ class VaultSession @Inject constructor(
     private var backgroundedAt: Long? = null
     private var lastMetadata: VaultMetadata? = null
     private var biometricMetadata: BiometricMetadata? = null
+    private var pendingBiometricAlias: String? = null
 
     private var externalFlowDepth = 0
     private var externalFlowTimeoutJob: Job? = null
@@ -92,7 +93,7 @@ class VaultSession @Inject constructor(
             }
             val metadata = runCatching { metadataStore.loadVaultMetadata() }.getOrNull()
             val storedBiometric = runCatching { metadataStore.loadBiometricMetadata() }.getOrNull()
-            val validBiometric = storedBiometric?.takeIf { biometricVaultKey.hasKey() }
+            val validBiometric = storedBiometric?.takeIf { biometricVaultKey.hasKey(it.alias) }
             if (storedBiometric != null && validBiometric == null) {
                 runCatching { metadataStore.clearBiometricMetadata() }
             }
@@ -176,6 +177,51 @@ class VaultSession @Inject constructor(
                 passphrase.fill('\u0000')
             }
         }
+
+    /**
+     * Re-wraps the existing DEK under a new passphrase. The database itself is
+     * never re-encrypted; only the small wrapped-key envelope changes.
+     */
+    suspend fun changePassphrase(
+        currentPassphrase: CharArray,
+        newPassphrase: CharArray,
+    ): VaultOutcome = withContext(Dispatchers.Default) {
+        try {
+            transitionMutex.withLock {
+                synchronized(stateLock) {
+                    if (_state.value != LockState.Unlocked) {
+                        return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
+                    }
+                }
+                if (newPassphrase.size < VaultCrypto.MIN_PASSPHRASE_LENGTH) {
+                    return@withLock VaultOutcome.Failure(VaultError.WEAK_PASSPHRASE)
+                }
+                val metadata = synchronized(stateLock) { lastMetadata }
+                    ?: runCatching { metadataStore.loadVaultMetadata() }.getOrNull()
+                    ?: return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
+                val dek = try {
+                    VaultCrypto.unlock(currentPassphrase, metadata)
+                } catch (error: GeneralSecurityException) {
+                    return@withLock VaultOutcome.Failure(VaultError.INCORRECT_PASSPHRASE)
+                } catch (error: IllegalArgumentException) {
+                    return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
+                }
+                try {
+                    val rewrapped = VaultCrypto.rewrap(newPassphrase, dek)
+                    metadataStore.saveVaultMetadata(rewrapped)
+                    synchronized(stateLock) { lastMetadata = rewrapped }
+                    VaultOutcome.Success
+                } catch (error: Throwable) {
+                    VaultOutcome.Failure(VaultError.STORAGE)
+                } finally {
+                    dek.fill(0)
+                }
+            }
+        } finally {
+            currentPassphrase.fill('\u0000')
+            newPassphrase.fill('\u0000')
+        }
+    }
 
     /**
      * Flips the state to [LockState.Locked] synchronously so the UI unmounts,
@@ -298,25 +344,37 @@ class VaultSession @Inject constructor(
     fun biometricSupported(): Boolean = biometricVaultKey.isSupported()
 
     fun biometricEnrolled(): Boolean {
-        val enrolled = synchronized(stateLock) { biometricMetadata != null }
-        return enrolled && biometricVaultKey.hasKey()
+        val metadata = synchronized(stateLock) { biometricMetadata } ?: return false
+        return biometricVaultKey.hasKey(metadata.alias)
     }
 
     /**
-     * Creates a fresh auth-per-use Keystore key and returns the encrypt cipher
-     * to hand to BiometricPrompt. Re-enrolling invalidates any previous key.
+     * Stages a fresh auth-per-use Keystore key under the inactive alias and
+     * returns the encrypt cipher for BiometricPrompt. The currently enrolled
+     * key is untouched until [enableBiometric] succeeds.
      */
-    fun prepareBiometricEnrollmentCipher(): Cipher? = try {
-        biometricVaultKey.createKey()
-        biometricVaultKey.prepareEncryptCipher()
-    } catch (error: GeneralSecurityException) {
-        null
+    fun prepareBiometricEnrollmentCipher(): Cipher? {
+        val activeAlias = synchronized(stateLock) {
+            if (_state.value != LockState.Unlocked) return null
+            biometricMetadata?.alias
+        }
+        return try {
+            val enrollment = biometricVaultKey.prepareEnrollmentCipher(activeAlias)
+            synchronized(stateLock) { pendingBiometricAlias = enrollment.alias }
+            enrollment.cipher
+        } catch (error: GeneralSecurityException) {
+            clearPendingEnrollment()
+            null
+        } catch (error: RuntimeException) {
+            clearPendingEnrollment()
+            null
+        }
     }
 
     fun prepareBiometricUnlockCipher(): Cipher? {
         val metadata = synchronized(stateLock) { biometricMetadata } ?: return null
         return try {
-            biometricVaultKey.prepareDecryptCipher(metadata.iv)
+            biometricVaultKey.prepareDecryptCipher(metadata.alias, metadata.iv)
         } catch (error: KeyPermanentlyInvalidatedException) {
             null
         } catch (error: GeneralSecurityException) {
@@ -330,17 +388,38 @@ class VaultSession @Inject constructor(
         if (!synchronized(stateLock) { _state.value == LockState.Unlocked }) {
             return@withContext false
         }
+        val alias = synchronized(stateLock) { pendingBiometricAlias }
+            ?: return@withContext false
+        val previousAlias = synchronized(stateLock) { biometricMetadata?.alias }
         try {
             val wrapped = keyStore.withKey { dek ->
-                biometricVaultKey.wrapDek(cipher, dek)
+                biometricVaultKey.wrapDek(cipher, dek, alias)
             }
             metadataStore.saveBiometricMetadata(wrapped)
-            synchronized(stateLock) { biometricMetadata = wrapped }
+            synchronized(stateLock) {
+                biometricMetadata = wrapped
+                pendingBiometricAlias = null
+            }
+            // The new key is live; only now discard the previous one.
+            if (previousAlias != null && previousAlias != alias) {
+                runCatching { biometricVaultKey.deleteKey(previousAlias) }
+            }
             settingsRepository.setBiometricEnabled(true)
             true
         } catch (error: Throwable) {
-            runCatching { biometricVaultKey.deleteKey() }
+            runCatching { biometricVaultKey.deleteKey(alias) }
+            synchronized(stateLock) { pendingBiometricAlias = null }
             false
+        }
+    }
+
+    /** Drops only the staged enrollment key; an active enrollment survives. */
+    fun cancelBiometricEnrollment() {
+        val alias = synchronized(stateLock) {
+            pendingBiometricAlias.also { pendingBiometricAlias = null }
+        }
+        if (alias != null) {
+            runCatching { biometricVaultKey.deleteKey(alias) }
         }
     }
 
@@ -375,9 +454,12 @@ class VaultSession @Inject constructor(
         }
 
     suspend fun disableBiometric() = withContext(Dispatchers.IO) {
-        runCatching { biometricVaultKey.deleteKey() }
+        runCatching { biometricVaultKey.deleteAllKeys() }
         runCatching { metadataStore.clearBiometricMetadata() }
-        synchronized(stateLock) { biometricMetadata = null }
+        synchronized(stateLock) {
+            biometricMetadata = null
+            pendingBiometricAlias = null
+        }
         runCatching { settingsRepository.setBiometricEnabled(false) }
     }
 
@@ -395,12 +477,13 @@ class VaultSession @Inject constructor(
             runCatching { databaseProvider.close() }
             keyStore.clear()
             val metadataCleared = runCatching { metadataStore.clearAll() }.isSuccess
-            runCatching { biometricVaultKey.deleteKey() }
+            runCatching { biometricVaultKey.deleteAllKeys() }
             databaseProvider.deleteDatabaseFiles()
             databaseProvider.deleteCache()
             synchronized(stateLock) {
                 lastMetadata = null
                 biometricMetadata = null
+                pendingBiometricAlias = null
                 _state.value = if (metadataCleared) LockState.NoVault else LockState.Locked
             }
             metadataCleared
@@ -445,6 +528,10 @@ class VaultSession @Inject constructor(
         autoLockJob = null
         externalFlowTimeoutJob?.cancel()
         externalFlowTimeoutJob = null
+    }
+
+    private fun clearPendingEnrollment() {
+        synchronized(stateLock) { pendingBiometricAlias = null }
     }
 
     /** Test-only hook so callers can await the asynchronous lock teardown. */
