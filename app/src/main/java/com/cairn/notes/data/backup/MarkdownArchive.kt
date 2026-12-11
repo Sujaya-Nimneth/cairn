@@ -19,6 +19,7 @@ object MarkdownArchive {
     private const val LABELS = "labels.txt"
     private const val MAX_TOTAL_BYTES = 50 * 1024 * 1024
     private const val MAX_ENTRY_BYTES = 8 * 1024 * 1024
+    const val MAX_ENTRIES = 10_000
     private val CHECKLIST_LINE = Regex("^\\s*[-*] \\[([ xX])]\\s+(.*)$")
 
     fun create(document: BackupDocument): ByteArray {
@@ -40,16 +41,28 @@ object MarkdownArchive {
     fun parse(bytes: ByteArray): BackupDocument {
         val entries = linkedMapOf<String, String>()
         var total = 0
+        var entryCount = 0
         ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
+                entryCount++
+                if (entryCount > MAX_ENTRIES) {
+                    throw BackupFormatException("Archive has too many entries")
+                }
+                val name = entry.name
+                if (name.contains("..") ||
+                    name.startsWith("/") ||
+                    name.startsWith("\\")
+                ) {
+                    throw BackupFormatException("Archive contains an unsafe entry path")
+                }
                 if (!entry.isDirectory) {
                     val content = zip.readLimited(MAX_ENTRY_BYTES)
                     total += content.size
                     if (total > MAX_TOTAL_BYTES) {
                         throw BackupFormatException("Archive is too large")
                     }
-                    entries[entry.name] = content.toString(StandardCharsets.UTF_8)
+                    entries[name] = content.toString(StandardCharsets.UTF_8)
                 }
                 zip.closeEntry()
                 entry = zip.nextEntry
