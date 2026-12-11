@@ -64,6 +64,9 @@ object VaultCrypto {
         iterations: Int = KeyDerivation.DEFAULT_ITERATIONS,
         now: Long = System.currentTimeMillis(),
     ): VaultMetadata {
+        require(passphrase.size >= MIN_PASSPHRASE_LENGTH) {
+            "Passphrase must be at least $MIN_PASSPHRASE_LENGTH characters"
+        }
         require(dek.size == AesGcmCipher.KEY_BYTES)
         require(iterations >= KeyDerivation.DEFAULT_ITERATIONS)
         return wrap(passphrase, dek, random, iterations, now)
