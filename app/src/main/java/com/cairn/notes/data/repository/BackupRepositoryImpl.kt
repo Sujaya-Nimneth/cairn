@@ -2,6 +2,7 @@ package com.cairn.notes.data.repository
 
 import android.content.Context
 import android.net.Uri
+import androidx.room.withTransaction
 import com.cairn.notes.data.backup.BackupCodec
 import com.cairn.notes.data.backup.BackupDecryptionException
 import com.cairn.notes.data.backup.BackupDocument
@@ -135,74 +136,95 @@ class BackupRepositoryImpl @Inject constructor(
     private suspend fun importDocument(document: BackupDocument): ImportResult {
         var notesImported = 0
         var labelsCreated = 0
-        val labelIds = mutableMapOf<String, String>()
 
-        suspend fun resolveLabel(name: String): String? {
-            val clean = name.trim().take(MAX_LABEL_LENGTH)
-            if (clean.isBlank()) return null
-            labelIds[clean.lowercase()]?.let { return it }
-            val existing = labelDao.findByName(clean)
-            if (existing != null) {
-                labelIds[clean.lowercase()] = existing.id
-                return existing.id
-            }
-            val entity = LabelEntity(
-                id = UUID.randomUUID().toString(),
-                name = clean,
-                createdAt = System.currentTimeMillis(),
-            )
-            labelDao.insertIgnore(entity)
-            val created = labelDao.findByName(clean) ?: entity
-            if (created.id == entity.id) labelsCreated++
-            labelIds[clean.lowercase()] = created.id
-            return created.id
-        }
+        // One transaction for the whole write phase: a failure part-way
+        // through leaves the vault exactly as it was.
+        databaseProvider.requireDatabase().withTransaction {
+            val labelIds = mutableMapOf<String, String>()
 
-        document.labels.forEach { resolveLabel(it) }
-
-        document.notes.take(MAX_NOTES).forEach { backup ->
-            val title = backup.title.take(MAX_TITLE_LENGTH)
-            val body = backup.body.take(MAX_BODY_LENGTH)
-            val checklist = backup.checklist
-                .take(MAX_CHECKLIST_ITEMS)
-                .filter { it.text.isNotBlank() }
-            if (title.isBlank() && body.isBlank() && checklist.isEmpty()) {
-                return@forEach
-            }
-
-            val noteId = UUID.randomUUID().toString()
-            val now = System.currentTimeMillis()
-            val noteLabels = backup.labels
-                .mapNotNull { resolveLabel(it) }
-                .distinct()
-
-            val entity = NoteEntity(
-                id = noteId,
-                title = title,
-                body = body,
-                type = if (backup.type == "CHECKLIST") "CHECKLIST" else "TEXT",
-                colorIndex = backup.tint.coerceIn(0, 9),
-                isPinned = backup.pinned,
-                isArchived = backup.archived,
-                isTrashed = backup.trashed,
-                createdAt = backup.createdAt,
-                updatedAt = backup.updatedAt,
-                trashedAt = if (backup.trashed) backup.trashedAt ?: now else null,
-            )
-            val items = checklist.mapIndexed { index, item ->
-                ChecklistItemEntity(
+            suspend fun resolveLabel(name: String): String? {
+                val clean = name.trim().take(MAX_LABEL_LENGTH)
+                if (clean.isBlank()) return null
+                labelIds[clean.lowercase()]?.let { return it }
+                val existing = labelDao.findByName(clean)
+                if (existing != null) {
+                    labelIds[clean.lowercase()] = existing.id
+                    return existing.id
+                }
+                val entity = LabelEntity(
                     id = UUID.randomUUID().toString(),
-                    noteId = noteId,
-                    text = item.text.take(MAX_ITEM_LENGTH),
-                    isChecked = item.checked,
-                    sortOrder = index,
+                    name = clean,
+                    createdAt = System.currentTimeMillis(),
                 )
+                labelDao.insertIgnore(entity)
+                val created = labelDao.findByName(clean) ?: entity
+                if (created.id == entity.id) labelsCreated++
+                labelIds[clean.lowercase()] = created.id
+                return created.id
             }
-            noteDao.saveDetails(entity, items, noteLabels)
-            notesImported++
+
+            document.labels.forEach { resolveLabel(it) }
+
+            document.notes.take(MAX_NOTES).forEach { backup ->
+                val title = backup.title.take(MAX_TITLE_LENGTH)
+                val body = backup.body.take(MAX_BODY_LENGTH)
+                val checklist = backup.checklist
+                    .take(MAX_CHECKLIST_ITEMS)
+                    .filter { it.text.isNotBlank() }
+                if (title.isBlank() && body.isBlank() && checklist.isEmpty()) {
+                    return@forEach
+                }
+
+                // Preserve a canonical UUID from the backup so re-importing
+                // the same file is idempotent; markdown-only archives use
+                // file-derived ids, so those get a fresh UUID.
+                val noteId = canonicalUuidOrNull(backup.id) ?: UUID.randomUUID().toString()
+                val existing = noteDao.getNote(noteId)
+                if (existing != null && backup.updatedAt <= existing.note.updatedAt) {
+                    // An equal or newer local copy wins; never regress a note.
+                    return@forEach
+                }
+
+                val now = System.currentTimeMillis()
+                val noteLabels = backup.labels
+                    .mapNotNull { resolveLabel(it) }
+                    .distinct()
+
+                val entity = NoteEntity(
+                    id = noteId,
+                    title = title,
+                    body = body,
+                    type = if (backup.type == "CHECKLIST") "CHECKLIST" else "TEXT",
+                    colorIndex = backup.tint.coerceIn(0, 9),
+                    isPinned = backup.pinned,
+                    isArchived = backup.archived,
+                    isTrashed = backup.trashed,
+                    createdAt = existing?.note?.createdAt ?: backup.createdAt,
+                    updatedAt = backup.updatedAt,
+                    trashedAt = if (backup.trashed) backup.trashedAt ?: now else null,
+                )
+                val items = checklist.mapIndexed { index, item ->
+                    ChecklistItemEntity(
+                        id = UUID.randomUUID().toString(),
+                        noteId = noteId,
+                        text = item.text.take(MAX_ITEM_LENGTH),
+                        isChecked = item.checked,
+                        sortOrder = index,
+                    )
+                }
+                noteDao.saveDetails(entity, items, noteLabels)
+                notesImported++
+            }
         }
 
         return ImportResult.Success(notes = notesImported, labels = labelsCreated)
+    }
+
+    private fun canonicalUuidOrNull(raw: String): String? {
+        val value = raw.trim()
+        if (value.isEmpty()) return null
+        val parsed = runCatching { UUID.fromString(value) }.getOrNull() ?: return null
+        return parsed.toString().takeIf { it.equals(value, ignoreCase = true) }
     }
 
     private fun writeText(uri: Uri, text: String) {
