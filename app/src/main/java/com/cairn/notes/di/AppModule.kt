@@ -3,7 +3,6 @@ package com.cairn.notes.di
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
-import com.cairn.notes.core.crypto.BiometricVaultKey
 import com.cairn.notes.core.crypto.VaultKeyStore
 import com.cairn.notes.data.preferences.cairnDataStore
 import dagger.Module
@@ -26,8 +25,4 @@ object AppModule {
     @Provides
     @Singleton
     fun provideVaultKeyStore(): VaultKeyStore = VaultKeyStore()
-
-    @Provides
-    @Singleton
-    fun provideBiometricVaultKey(): BiometricVaultKey = BiometricVaultKey()
 }
