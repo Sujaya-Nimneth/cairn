@@ -17,18 +17,24 @@ abstract class NoteDao {
     @Transaction
     @Query(
         """
-        SELECT DISTINCT n.* FROM notes n
-        LEFT JOIN checklist_items c ON c.noteId = n.id
-        LEFT JOIN note_label_cross_ref nl ON nl.noteId = n.id
-        LEFT JOIN labels l ON l.id = nl.labelId
+        SELECT n.* FROM notes n
         WHERE n.isTrashed = :trashed
           AND (:archived IS NULL OR n.isArchived = :archived)
           AND (
             :query = ''
             OR LOWER(n.title) LIKE '%' || LOWER(:query) || '%' ESCAPE '\'
             OR LOWER(n.body) LIKE '%' || LOWER(:query) || '%' ESCAPE '\'
-            OR LOWER(c.text) LIKE '%' || LOWER(:query) || '%' ESCAPE '\'
-            OR LOWER(l.name) LIKE '%' || LOWER(:query) || '%' ESCAPE '\'
+            OR EXISTS (
+              SELECT 1 FROM checklist_items c
+              WHERE c.noteId = n.id
+                AND LOWER(c.text) LIKE '%' || LOWER(:query) || '%' ESCAPE '\'
+            )
+            OR EXISTS (
+              SELECT 1 FROM note_label_cross_ref nl
+              JOIN labels l ON l.id = nl.labelId
+              WHERE nl.noteId = n.id
+                AND LOWER(l.name) LIKE '%' || LOWER(:query) || '%' ESCAPE '\'
+            )
           )
           AND (:colorIndex IS NULL OR n.colorIndex = :colorIndex)
           AND (:type IS NULL OR n.type = :type)
