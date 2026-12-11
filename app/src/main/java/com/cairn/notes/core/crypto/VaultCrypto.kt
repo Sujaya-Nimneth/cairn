@@ -9,8 +9,9 @@ import com.cairn.notes.domain.model.VaultMetadata
  */
 object VaultCrypto {
 
-    const val VERSION = 1
+    const val VERSION = 2
     const val MIN_PASSPHRASE_LENGTH = 8
+    private const val VERSION_V1 = 1
 
     data class CreatedVault(
         val metadata: VaultMetadata,
@@ -48,7 +49,7 @@ object VaultCrypto {
             iterations = metadata.iterations,
         )
         return try {
-            val dek = AesGcmCipher.decrypt(kek, metadata.wrappedDek, CryptoAad.VAULT_KEY)
+            val dek = AesGcmCipher.decrypt(kek, metadata.wrappedDek, aadFor(metadata))
             require(dek.size == AesGcmCipher.KEY_BYTES) { "Invalid vault key length" }
             dek
         } finally {
@@ -69,7 +70,9 @@ object VaultCrypto {
     }
 
     fun validate(metadata: VaultMetadata) {
-        require(metadata.version == VERSION) { "Unsupported vault version" }
+        require(metadata.version == VERSION || metadata.version == VERSION_V1) {
+            "Unsupported vault version"
+        }
         require(metadata.kdfAlgorithm == KeyDerivation.ALGORITHM) {
             "Unsupported KDF algorithm"
         }
@@ -97,11 +100,31 @@ object VaultCrypto {
                 kdfAlgorithm = KeyDerivation.ALGORITHM,
                 iterations = iterations,
                 salt = salt,
-                wrappedDek = AesGcmCipher.encrypt(kek, dek, CryptoAad.VAULT_KEY),
+                wrappedDek = AesGcmCipher.encrypt(
+                    kek,
+                    dek,
+                    CryptoAad.vaultKeyV2(
+                        version = VERSION,
+                        kdfAlgorithm = KeyDerivation.ALGORITHM,
+                        iterations = iterations,
+                        salt = salt,
+                    ),
+                ),
                 createdAt = now,
             )
         } finally {
             kek.fill(0)
         }
+    }
+
+    private fun aadFor(metadata: VaultMetadata): ByteArray = when (metadata.version) {
+        VERSION_V1 -> CryptoAad.VAULT_KEY
+        VERSION -> CryptoAad.vaultKeyV2(
+            version = metadata.version,
+            kdfAlgorithm = metadata.kdfAlgorithm,
+            iterations = metadata.iterations,
+            salt = metadata.salt,
+        )
+        else -> throw IllegalArgumentException("Unsupported vault version")
     }
 }

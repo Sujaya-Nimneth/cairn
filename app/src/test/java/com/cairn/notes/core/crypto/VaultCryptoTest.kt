@@ -1,6 +1,8 @@
 package com.cairn.notes.core.crypto
 
+import com.cairn.notes.domain.model.VaultMetadata
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -22,6 +24,7 @@ class VaultCryptoTest {
                 assertArrayEquals(created.dek, unlocked)
                 assertTrue(created.metadata.salt.size == 32)
                 assertTrue(created.metadata.iterations >= 600_000)
+                assertEquals(VaultCrypto.VERSION, created.metadata.version)
             } finally {
                 unlocked.fill(0)
             }
@@ -76,6 +79,37 @@ class VaultCryptoTest {
             }
         } finally {
             created.dek.fill(0)
+        }
+    }
+
+    @Test
+    fun `version 1 vaults still unlock`() {
+        val salt = KeyDerivation.randomSalt(random)
+        val kek = KeyDerivation.deriveKey(
+            passphrase.copyOf(),
+            salt,
+            KeyDerivation.DEFAULT_ITERATIONS,
+        )
+        val dek = random.nextBytes(AesGcmCipher.KEY_BYTES)
+        val wrapped = AesGcmCipher.encrypt(kek, dek, CryptoAad.VAULT_KEY, random)
+        kek.fill(0)
+        try {
+            val metadata = VaultMetadata(
+                version = 1,
+                kdfAlgorithm = KeyDerivation.ALGORITHM,
+                iterations = KeyDerivation.DEFAULT_ITERATIONS,
+                salt = salt,
+                wrappedDek = wrapped,
+                createdAt = 0,
+            )
+            val unlocked = VaultCrypto.unlock(passphrase.copyOf(), metadata)
+            try {
+                assertArrayEquals(dek, unlocked)
+            } finally {
+                unlocked.fill(0)
+            }
+        } finally {
+            dek.fill(0)
         }
     }
 

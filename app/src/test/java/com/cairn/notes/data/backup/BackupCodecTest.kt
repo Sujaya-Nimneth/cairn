@@ -1,10 +1,16 @@
 package com.cairn.notes.data.backup
 
+import com.cairn.notes.core.crypto.AesGcmCipher
+import com.cairn.notes.core.crypto.CryptoAad
+import com.cairn.notes.core.crypto.DefaultSecureRandomSource
+import com.cairn.notes.core.crypto.KeyDerivation
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
 import java.util.Base64
 
 class BackupCodecTest {
@@ -122,6 +128,43 @@ class BackupCodecTest {
                 passphrase.copyOf(),
             )
         }
+    }
+
+    @Test
+    fun `version 1 envelopes still decrypt`() {
+        val random = DefaultSecureRandomSource(SecureRandom())
+        val salt = KeyDerivation.randomSalt(random)
+        val key = KeyDerivation.deriveKey(
+            passphrase.copyOf(),
+            salt,
+            KeyDerivation.DEFAULT_ITERATIONS,
+        )
+        val plaintext = BackupCodec.encodePlaintext(document).toByteArray(StandardCharsets.UTF_8)
+        val blob = try {
+            AesGcmCipher.encrypt(key, plaintext, CryptoAad.BACKUP, random)
+        } finally {
+            plaintext.fill(0)
+            key.fill(0)
+        }
+        val iv = blob.copyOfRange(1, 1 + AesGcmCipher.IV_BYTES)
+        val envelope = EncryptedBackupEnvelope(
+            version = 1,
+            kdf = BackupKdf(
+                algorithm = KeyDerivation.ALGORITHM,
+                iterations = KeyDerivation.DEFAULT_ITERATIONS,
+                salt = Base64.getEncoder().encodeToString(salt),
+            ),
+            cipher = BackupCipher(
+                algorithm = "AES-256-GCM",
+                iv = Base64.getEncoder().encodeToString(iv),
+            ),
+            ciphertext = Base64.getEncoder().encodeToString(blob),
+        )
+        val decoded = BackupCodec.decrypt(
+            json.encodeToString(EncryptedBackupEnvelope.serializer(), envelope),
+            passphrase.copyOf(),
+        )
+        assertEquals(document.notes.first().title, decoded.notes.first().title)
     }
 
     @Test

@@ -29,6 +29,9 @@ object BackupCodec {
     const val MIN_PASSPHRASE_LENGTH = 8
     const val MAX_ITERATIONS = 5_000_000
 
+    private const val CIPHER_ALGORITHM = "AES-256-GCM"
+    private const val ENVELOPE_VERSION_V1 = 1
+
     private val json = Json {
         prettyPrint = true
         ignoreUnknownKeys = true
@@ -44,10 +47,11 @@ object BackupCodec {
             "Backup passphrase must be at least $MIN_PASSPHRASE_LENGTH characters"
         }
         val salt = KeyDerivation.randomSalt(random)
+        val iterations = KeyDerivation.DEFAULT_ITERATIONS
         val key = KeyDerivation.deriveKey(
             passphrase = passphrase,
             salt = salt,
-            iterations = KeyDerivation.DEFAULT_ITERATIONS,
+            iterations = iterations,
         )
         return try {
             val plaintext = json.encodeToString(
@@ -55,7 +59,17 @@ object BackupCodec {
                 document.copy(format = BackupDocument.FORMAT, version = BackupDocument.VERSION),
             ).toByteArray(StandardCharsets.UTF_8)
             val blob = try {
-                AesGcmCipher.encrypt(key, plaintext, CryptoAad.BACKUP, random)
+                AesGcmCipher.encrypt(
+                    key,
+                    plaintext,
+                    CryptoAad.backupV2(
+                        kdfAlgorithm = KeyDerivation.ALGORITHM,
+                        iterations = iterations,
+                        salt = salt,
+                        cipherAlgorithm = CIPHER_ALGORITHM,
+                    ),
+                    random,
+                )
             } finally {
                 plaintext.fill(0)
             }
@@ -63,11 +77,11 @@ object BackupCodec {
             val envelope = EncryptedBackupEnvelope(
                 kdf = BackupKdf(
                     algorithm = KeyDerivation.ALGORITHM,
-                    iterations = KeyDerivation.DEFAULT_ITERATIONS,
+                    iterations = iterations,
                     salt = Base64.getEncoder().encodeToString(salt),
                 ),
                 cipher = BackupCipher(
-                    algorithm = "AES-256-GCM",
+                    algorithm = CIPHER_ALGORITHM,
                     iv = Base64.getEncoder().encodeToString(iv),
                 ),
                 ciphertext = Base64.getEncoder().encodeToString(blob),
@@ -90,7 +104,9 @@ object BackupCodec {
         if (envelope.format != EncryptedBackupEnvelope.FORMAT) {
             throw BackupFormatException("Unexpected backup format")
         }
-        if (envelope.version != EncryptedBackupEnvelope.VERSION) {
+        if (envelope.version != ENVELOPE_VERSION_V1 &&
+            envelope.version != EncryptedBackupEnvelope.VERSION
+        ) {
             throw BackupVersionException("Unsupported backup version ${envelope.version}")
         }
         if (envelope.kdf.algorithm != KeyDerivation.ALGORITHM) {
@@ -102,7 +118,7 @@ object BackupCodec {
         if (envelope.kdf.iterations > MAX_ITERATIONS) {
             throw BackupFormatException("KDF parameters exceed the supported maximum")
         }
-        if (envelope.cipher.algorithm != "AES-256-GCM") {
+        if (envelope.cipher.algorithm != CIPHER_ALGORITHM) {
             throw BackupFormatException("Unsupported cipher")
         }
 
@@ -138,8 +154,18 @@ object BackupCodec {
             iterations = envelope.kdf.iterations,
         )
         return try {
+            val aad = if (envelope.version == ENVELOPE_VERSION_V1) {
+                CryptoAad.BACKUP
+            } else {
+                CryptoAad.backupV2(
+                    kdfAlgorithm = envelope.kdf.algorithm,
+                    iterations = envelope.kdf.iterations,
+                    salt = salt,
+                    cipherAlgorithm = envelope.cipher.algorithm,
+                )
+            }
             val plaintext = try {
-                AesGcmCipher.decrypt(key, blob, CryptoAad.BACKUP)
+                AesGcmCipher.decrypt(key, blob, aad)
             } catch (error: AEADBadTagException) {
                 throw BackupDecryptionException(error)
             } catch (error: IllegalArgumentException) {
