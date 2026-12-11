@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Security
@@ -69,6 +70,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cairn.notes.R
+import com.cairn.notes.core.crypto.VaultCrypto
 import com.cairn.notes.domain.model.AutoLockInterval
 import com.cairn.notes.domain.model.DarkMode
 import com.cairn.notes.domain.model.ThemePreset
@@ -115,6 +117,7 @@ fun SettingsScreen(
     var showExportPassphrase by remember { mutableStateOf(false) }
     var showImportPassphrase by remember { mutableStateOf(false) }
     var showPlaintextWarning by remember { mutableStateOf(false) }
+    var showChangePassphrase by remember { mutableStateOf(false) }
     var wipeConfirmation by remember { mutableStateOf("") }
 
     val encryptedExportLauncher = rememberLauncherForActivityResult(
@@ -357,6 +360,16 @@ fun SettingsScreen(
                 )
 
                 SettingsActionRow(
+                    icon = Icons.Outlined.Key,
+                    title = stringResource(R.string.settings_change_passphrase),
+                    supporting = stringResource(R.string.settings_change_passphrase_supporting),
+                    onClick = {
+                        viewModel.clearMessage()
+                        showChangePassphrase = true
+                    },
+                )
+
+                SettingsActionRow(
                     icon = Icons.Outlined.Lock,
                     title = stringResource(R.string.settings_lock_now),
                     supporting = stringResource(R.string.settings_lock_now_supporting),
@@ -537,6 +550,16 @@ fun SettingsScreen(
                 }
                 showExportPassphrase = false
                 pendingEncryptedExport = null
+            },
+        )
+    }
+
+    if (showChangePassphrase) {
+        ChangePassphraseDialog(
+            onDismiss = { showChangePassphrase = false },
+            onConfirm = { current, newPassphrase ->
+                viewModel.changePassphrase(current, newPassphrase)
+                showChangePassphrase = false
             },
         )
     }
@@ -827,6 +850,94 @@ private fun SettingsActionRow(
 }
 
 @Composable
+private fun ChangePassphraseDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String, String) -> Unit,
+) {
+    var current by remember { mutableStateOf("") }
+    var newPassphrase by remember { mutableStateOf("") }
+    var confirmation by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val tooShort = stringResource(R.string.vault_error_too_short)
+    val mismatch = stringResource(R.string.vault_error_mismatch)
+
+    val clearAndDismiss = {
+        current = ""
+        newPassphrase = ""
+        confirmation = ""
+        error = null
+        onDismiss()
+    }
+
+    CairnConfirmDialog(
+        title = stringResource(R.string.settings_change_passphrase_title),
+        message = stringResource(R.string.settings_change_passphrase_supporting),
+        confirmLabel = stringResource(R.string.settings_change_passphrase_action),
+        onConfirm = {
+            when {
+                newPassphrase.length < VaultCrypto.MIN_PASSPHRASE_LENGTH -> error = tooShort
+                newPassphrase != confirmation -> error = mismatch
+                else -> {
+                    val submittedCurrent = current
+                    val submittedNew = newPassphrase
+                    current = ""
+                    newPassphrase = ""
+                    confirmation = ""
+                    error = null
+                    onConfirm(submittedCurrent, submittedNew)
+                }
+            }
+        },
+        onDismiss = clearAndDismiss,
+        confirmEnabled = current.isNotBlank() &&
+            newPassphrase.isNotBlank() &&
+            confirmation.isNotBlank(),
+        extraContent = {
+            Column(verticalArrangement = Arrangement.spacedBy(AstryxTheme.spacing.space2)) {
+                AstryxTextInput(
+                    value = current,
+                    onValueChange = {
+                        current = it
+                        error = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = stringResource(R.string.settings_change_passphrase_current),
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                )
+                AstryxTextInput(
+                    value = newPassphrase,
+                    onValueChange = {
+                        newPassphrase = it
+                        error = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = stringResource(R.string.settings_change_passphrase_new),
+                    supportingText = error,
+                    isError = error != null,
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                )
+                AstryxTextInput(
+                    value = confirmation,
+                    onValueChange = {
+                        confirmation = it
+                        error = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = stringResource(R.string.settings_change_passphrase_confirm),
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                )
+            }
+        },
+    )
+}
+
+@Composable
 private fun BackupPassphraseDialog(
     title: String,
     confirmLabel: String,
@@ -914,11 +1025,19 @@ private fun SettingsViewModel.Message.text(): String = when (this) {
     SettingsViewModel.Message.FilePickerUnavailable -> stringResource(R.string.settings_file_picker_unavailable)
     SettingsViewModel.Message.BiometricFailed -> stringResource(R.string.vault_error_biometric)
     SettingsViewModel.Message.WipeFailed -> stringResource(R.string.settings_wipe_failed)
+    SettingsViewModel.Message.PassphraseChanged ->
+        stringResource(R.string.settings_change_passphrase_success)
+    SettingsViewModel.Message.PassphraseTooShort -> stringResource(R.string.vault_error_too_short)
+    SettingsViewModel.Message.CurrentPassphraseIncorrect ->
+        stringResource(R.string.settings_change_passphrase_incorrect)
+    SettingsViewModel.Message.PassphraseChangeFailed ->
+        stringResource(R.string.settings_change_passphrase_failed)
 }
 
 private fun SettingsViewModel.Message.isSuccess(): Boolean = when (this) {
     SettingsViewModel.Message.ExportSuccess,
     is SettingsViewModel.Message.ImportSuccess,
+    SettingsViewModel.Message.PassphraseChanged,
     -> true
     else -> false
 }
