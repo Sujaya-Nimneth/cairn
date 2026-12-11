@@ -34,8 +34,8 @@ for needle in "${FORBIDDEN[@]}"; do
   fi
 done
 
-if grep -R --include='*.kt' -qE 'HttpURLConnection|OkHttpClient|Retrofit|URL\(' "$ROOT/app/src/main" 2>/dev/null; then
-  echo "FAIL: network client code found in app sources"
+if grep -R --include='*.kt' -qE 'HttpURLConnection|OkHttpClient|Retrofit|URL\(|java\.net\.Socket|InetAddress|WebView' "$ROOT/app/src/main" 2>/dev/null; then
+  echo "FAIL: network or WebView code found in app sources"
   fail=1
 fi
 
