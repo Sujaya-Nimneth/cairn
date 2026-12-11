@@ -27,6 +27,8 @@ class AppLockObserver @Inject constructor(
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                // onScreenOff() only flips state here; VaultSession moves the
+                // SQLCipher close and key zeroization to Dispatchers.IO.
                 session.onScreenOff()
             }
         }

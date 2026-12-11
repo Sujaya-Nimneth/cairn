@@ -5,8 +5,21 @@ import androidx.room.Room
 import com.cairn.notes.core.crypto.VaultLockedException
 import dagger.hilt.android.qualifiers.ApplicationContext
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/**
+ * Narrow lifecycle surface used by VaultSession. Keeping open/close behind an
+ * interface lets session tests run without an Android SQLite stack.
+ */
+interface VaultDatabaseProvider {
+    fun open(dek: ByteArray)
+    fun close()
+    fun isOpen(): Boolean
+    fun deleteDatabaseFiles()
+    fun deleteCache()
+}
 
 /**
  * Owns the single SQLCipher-backed Room instance. The database is only opened
@@ -15,14 +28,14 @@ import javax.inject.Singleton
 @Singleton
 class DatabaseProvider @Inject constructor(
     @ApplicationContext private val context: Context,
-) {
+) : VaultDatabaseProvider {
 
     @Volatile
     private var database: CairnDatabase? = null
 
     @Synchronized
-    fun open(dek: ByteArray): CairnDatabase {
-        database?.let { return it }
+    override fun open(dek: ByteArray) {
+        if (database != null) return
 
         // SQLCipher takes ownership of this copy and clears it after opening
         // the connection (clearPassphrase = true).
@@ -45,11 +58,10 @@ class DatabaseProvider @Inject constructor(
             throw throwable
         }
         database = opened
-        return opened
     }
 
     @Synchronized
-    fun close() {
+    override fun close() {
         database?.close()
         database = null
     }
@@ -57,5 +69,21 @@ class DatabaseProvider @Inject constructor(
     fun requireDatabase(): CairnDatabase =
         database ?: throw VaultLockedException()
 
-    fun isOpen(): Boolean = database != null
+    override fun isOpen(): Boolean = database != null
+
+    override fun deleteDatabaseFiles() {
+        val database = context.getDatabasePath(CairnDatabase.NAME)
+        listOf(
+            database,
+            File("${database.path}-wal"),
+            File("${database.path}-shm"),
+            File("${database.path}-journal"),
+        ).forEach { file ->
+            if (file.exists()) file.delete()
+        }
+    }
+
+    override fun deleteCache() {
+        context.cacheDir?.deleteRecursively()
+    }
 }

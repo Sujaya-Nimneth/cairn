@@ -6,11 +6,13 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.biometric.BiometricManager
 import com.cairn.notes.domain.model.BiometricMetadata
+import dagger.hilt.android.qualifiers.ApplicationContext
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import javax.inject.Inject
 
 /**
  * Android Keystore wrapper used for biometric unlock.
@@ -19,9 +21,20 @@ import javax.crypto.spec.GCMParameterSpec
  * (auth-per-use). `BiometricPrompt` receives the prepared [Cipher] in a
  * `CryptoObject`; only after `onAuthenticationSucceeded` may `doFinal` run.
  */
-class BiometricVaultKey(
-    private val keyStore: KeyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) },
-) {
+interface BiometricVaultKey {
+    fun isSupported(): Boolean
+    fun hasKey(): Boolean
+    fun createKey()
+    fun deleteKey()
+    fun prepareEncryptCipher(): Cipher
+    fun prepareDecryptCipher(iv: ByteArray): Cipher
+    fun wrapDek(cipher: Cipher, dek: ByteArray): BiometricMetadata
+    fun unwrapDek(cipher: Cipher, metadata: BiometricMetadata): ByteArray
+}
+
+class AndroidBiometricVaultKey @Inject constructor(
+    @ApplicationContext private val context: Context,
+) : BiometricVaultKey {
 
     companion object {
         const val ALIAS = "cairn.biometric.v1"
@@ -35,9 +48,13 @@ class BiometricVaultKey(
             ) == BiometricManager.BIOMETRIC_SUCCESS
     }
 
-    fun hasKey(): Boolean = keyStore.containsAlias(ALIAS)
+    private val keyStore: KeyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
 
-    fun createKey() {
+    override fun isSupported(): Boolean = canAuthenticate(context)
+
+    override fun hasKey(): Boolean = keyStore.containsAlias(ALIAS)
+
+    override fun createKey() {
         deleteKey()
         val builder = KeyGenParameterSpec.Builder(
             ALIAS,
@@ -62,18 +79,18 @@ class BiometricVaultKey(
         }
     }
 
-    fun deleteKey() {
+    override fun deleteKey() {
         if (keyStore.containsAlias(ALIAS)) {
             keyStore.deleteEntry(ALIAS)
         }
     }
 
-    fun prepareEncryptCipher(): Cipher =
+    override fun prepareEncryptCipher(): Cipher =
         Cipher.getInstance(TRANSFORMATION).apply {
             init(Cipher.ENCRYPT_MODE, secretKey())
         }
 
-    fun prepareDecryptCipher(iv: ByteArray): Cipher =
+    override fun prepareDecryptCipher(iv: ByteArray): Cipher =
         Cipher.getInstance(TRANSFORMATION).apply {
             init(
                 Cipher.DECRYPT_MODE,
@@ -86,7 +103,7 @@ class BiometricVaultKey(
      * Runs after the biometric prompt authorizes [cipher]. AAD is applied
      * post-authentication so no operation touches the key before the prompt.
      */
-    fun wrapDek(cipher: Cipher, dek: ByteArray): BiometricMetadata {
+    override fun wrapDek(cipher: Cipher, dek: ByteArray): BiometricMetadata {
         cipher.updateAAD(CryptoAad.BIOMETRIC)
         val wrapped = cipher.doFinal(dek)
         return BiometricMetadata(
@@ -97,7 +114,7 @@ class BiometricVaultKey(
     }
 
     /** Runs after the biometric prompt authorizes [cipher]. */
-    fun unwrapDek(cipher: Cipher, metadata: BiometricMetadata): ByteArray {
+    override fun unwrapDek(cipher: Cipher, metadata: BiometricMetadata): ByteArray {
         cipher.updateAAD(CryptoAad.BIOMETRIC)
         val dek = cipher.doFinal(metadata.wrappedDek)
         require(dek.size == AesGcmCipher.KEY_BYTES) { "Invalid biometric-wrapped key" }
