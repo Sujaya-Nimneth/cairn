@@ -158,6 +158,16 @@
     <string name="settings_biometric">Biometric unlock</string>
     <string name="settings_biometric_supporting">Wraps the vault key with an Android Keystore key.</string>
     <string name="settings_biometric_unavailable">No strong biometric is enrolled on this device.</string>
+    <string name="settings_change_passphrase">Change passphrase</string>
+    <string name="settings_change_passphrase_supporting">Re-wraps the vault key. Notes are not re-encrypted.</string>
+    <string name="settings_change_passphrase_title">Change passphrase</string>
+    <string name="settings_change_passphrase_current">Current passphrase</string>
+    <string name="settings_change_passphrase_new">New passphrase</string>
+    <string name="settings_change_passphrase_confirm">Confirm new passphrase</string>
+    <string name="settings_change_passphrase_action">Change passphrase</string>
+    <string name="settings_change_passphrase_success">Passphrase changed.</string>
+    <string name="settings_change_passphrase_incorrect">Current passphrase is incorrect.</string>
+    <string name="settings_change_passphrase_failed">Could not change the passphrase.</string>
     <string name="settings_lock_now">Lock vault now</string>
     <string name="settings_lock_now_supporting">Closes the database and clears keys from memory.</string>
     <string name="settings_backup">Backup &amp; portability</string>

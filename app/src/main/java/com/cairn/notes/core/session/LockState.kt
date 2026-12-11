@@ -10,6 +10,7 @@ sealed interface LockState {
 enum class VaultError {
     INCORRECT_PASSPHRASE,
     INVALID_VAULT,
+    WEAK_PASSPHRASE,
     BIOMETRIC_UNAVAILABLE,
     BIOMETRIC_FAILED,
     STORAGE,

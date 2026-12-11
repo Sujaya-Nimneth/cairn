@@ -83,7 +83,34 @@ object AesGcmCipher {
 }
 
 object CryptoAad {
+    /** Version 1 AAD, kept so existing vaults and backups still open. */
     val VAULT_KEY: ByteArray = "cairn:vault-key:v1".toByteArray(StandardCharsets.UTF_8)
     val BACKUP: ByteArray = "cairn:backup:v1".toByteArray(StandardCharsets.UTF_8)
     val BIOMETRIC: ByteArray = "cairn:biometric:v1".toByteArray(StandardCharsets.UTF_8)
+
+    /**
+     * Version 2 binds the KDF parameters to the wrapped vault key. Tampering
+     * with the salt, iteration count, or algorithm now fails authentication
+     * instead of merely deriving a different key.
+     */
+    fun vaultKeyV2(
+        version: Int,
+        kdfAlgorithm: String,
+        iterations: Int,
+        salt: ByteArray,
+    ): ByteArray = "cairn:vault-key:v2|$version|$kdfAlgorithm|$iterations|${base64(salt)}"
+        .toByteArray(StandardCharsets.UTF_8)
+
+    /** Version 2 binds the envelope's KDF and cipher metadata to the blob. */
+    fun backupV2(
+        kdfAlgorithm: String,
+        iterations: Int,
+        salt: ByteArray,
+        cipherAlgorithm: String,
+    ): ByteArray =
+        "cairn:backup:v2|$kdfAlgorithm|$iterations|${base64(salt)}|$cipherAlgorithm"
+            .toByteArray(StandardCharsets.UTF_8)
+
+    private fun base64(bytes: ByteArray): String =
+        java.util.Base64.getEncoder().encodeToString(bytes)
 }
