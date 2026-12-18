@@ -56,10 +56,11 @@ android {
     }
 
     lint {
-        // The lifecycle 2.9 detector is incompatible with Kotlin 2.2 analysis
-        // APIs in this toolchain; it crashes before reporting anything.
-        disable += "NullSafeMutableLiveData"
         abortOnError = true
+    }
+
+    sourceSets {
+        getByName("androidTest").assets.srcDir("$projectDir/schemas")
     }
 }
 
@@ -115,4 +116,11 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+
+    androidTestImplementation(libs.junit)
+    androidTestImplementation(libs.kotlinx.coroutines.test)
+    androidTestImplementation(libs.androidx.room.testing)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.rules)
+    androidTestImplementation(libs.androidx.test.ext.junit)
 }
