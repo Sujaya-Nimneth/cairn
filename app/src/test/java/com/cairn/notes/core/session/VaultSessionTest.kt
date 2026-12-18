@@ -21,6 +21,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -638,6 +639,57 @@ class VaultSessionTest {
         assertEquals(null, metadataStore.vault)
     }
 
+    @Test
+    fun `screen off flushes pending editor save before closing database and surfaces timeout notice`() =
+        runTest {
+            val db = FakeDatabaseProvider()
+            val keyStore = VaultKeyStore()
+            val session = newSession(
+                db = db,
+                keyStore = keyStore,
+                pendingFlushTimeoutMs = 100L,
+            )
+            session.initialize()
+            assertEquals(VaultOutcome.Success, session.createVault(passphrase.copyOf()))
+
+            val epoch1 = requireNotNull(session.currentUnlockEpoch())
+            var wroteWhileOpen = false
+            session.registerPendingFlush(epoch1) {
+                assertTrue(session.isSessionEpochActive(epoch1))
+                wroteWhileOpen = db.isOpen()
+                true
+            }
+
+            session.onScreenOff()
+            assertEquals(LockState.Locked, session.state.value)
+            session.awaitTeardownForTest()
+            assertTrue(wroteWhileOpen)
+            assertFalse(db.isOpen())
+            assertFalse(keyStore.isUnlocked())
+            assertFalse(session.interruptedSaveNotice.value)
+
+            // Re-unlock and simulate a timed-out flush during screen-off.
+            assertEquals(VaultOutcome.Success, session.unlock(passphrase.copyOf()))
+            val epoch2 = requireNotNull(session.currentUnlockEpoch())
+            session.registerPendingFlush(epoch2) {
+                delay(500L)
+                true
+            }
+
+            session.onScreenOff()
+            assertEquals(LockState.Locked, session.state.value)
+            session.awaitTeardownForTest()
+            assertFalse(db.isOpen())
+            assertFalse(keyStore.isUnlocked())
+            assertTrue(session.interruptedSaveNotice.value)
+            assertFalse(session.isSessionEpochActive(epoch2))
+
+            assertEquals(VaultOutcome.Success, session.unlock(passphrase.copyOf()))
+            assertTrue(session.interruptedSaveNotice.value)
+            session.acknowledgeInterruptedSave()
+            assertFalse(session.interruptedSaveNotice.value)
+        }
+
     private fun newSession(
         metadataStore: FakeMetadataStore = FakeMetadataStore(),
         settings: FakeSettingsRepository = FakeSettingsRepository(),
@@ -647,6 +699,7 @@ class VaultSessionTest {
         wipeMarkerStore: FakeWipeMarkerStore = FakeWipeMarkerStore(),
         elapsedRealtime: () -> Long = { 0L },
         externalFlowTimeoutMs: Long = 120_000L,
+        pendingFlushTimeoutMs: Long = 1_500L,
         timerDispatcher: CoroutineDispatcher = Dispatchers.Default,
     ): VaultSession = VaultSession(
         metadataStore = metadataStore,
@@ -657,6 +710,7 @@ class VaultSessionTest {
         wipeMarkerStore = wipeMarkerStore,
         elapsedRealtime = elapsedRealtime,
         externalFlowTimeoutMs = externalFlowTimeoutMs,
+        pendingFlushTimeoutMs = pendingFlushTimeoutMs,
         timerDispatcher = timerDispatcher,
     )
 
