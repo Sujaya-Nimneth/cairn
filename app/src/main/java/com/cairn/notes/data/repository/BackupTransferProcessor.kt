@@ -2,17 +2,26 @@ package com.cairn.notes.data.repository
 
 import com.cairn.notes.data.backup.BackupChecklistItem
 import com.cairn.notes.data.backup.BackupCodec
+import com.cairn.notes.data.backup.BackupDecryptionException
 import com.cairn.notes.data.backup.BackupDocument
+import com.cairn.notes.data.backup.BackupFormatException
+import com.cairn.notes.data.backup.BackupFormatMismatchException
 import com.cairn.notes.data.backup.BackupLimits
 import com.cairn.notes.data.backup.BackupNote
 import com.cairn.notes.data.backup.BackupSizeLimitException
 import com.cairn.notes.data.backup.BackupValidator
+import com.cairn.notes.data.backup.BackupVersionException
 import com.cairn.notes.data.backup.MarkdownArchive
 import com.cairn.notes.data.local.entity.ChecklistItemEntity
 import com.cairn.notes.data.local.entity.LabelEntity
 import com.cairn.notes.data.local.entity.NoteEntity
 import com.cairn.notes.data.local.entity.NoteWithDetails
+import com.cairn.notes.domain.repository.BackupError
+import com.cairn.notes.domain.repository.BackupImportMode
 import com.cairn.notes.domain.repository.ImportResult
+import kotlinx.coroutines.CancellationException
+import java.io.IOException
+import java.nio.charset.StandardCharsets
 import java.util.UUID
 
 internal interface BackupDatabaseGateway {
@@ -86,6 +95,71 @@ internal class BackupTransferProcessor(
         val document = exportSnapshot()
         return MarkdownArchive.create(document, limits = limits)
     }
+
+    suspend fun importBytes(
+        bytes: ByteArray,
+        mode: BackupImportMode,
+        passphrase: CharArray?,
+        limits: BackupLimits = BackupLimits.STANDARD,
+    ): ImportResult {
+        return try {
+            if (bytes.size > limits.maxEncodedFileBytes) {
+                throw BackupSizeLimitException("Backup file exceeds maximum supported size")
+            }
+            val document = when (mode) {
+                BackupImportMode.ENCRYPTED -> {
+                    if (isZip(bytes)) {
+                        throw BackupFormatMismatchException(
+                            "Expected encrypted backup, found ZIP archive",
+                        )
+                    }
+                    if (passphrase == null || passphrase.isEmpty()) {
+                        return ImportResult.Failure(BackupError.DECRYPTION_FAILED)
+                    }
+                    BackupCodec.decrypt(
+                        envelopeJson = bytes.toString(StandardCharsets.UTF_8),
+                        passphrase = passphrase,
+                        limits = limits,
+                    )
+                }
+                BackupImportMode.PLAINTEXT -> {
+                    if (isZip(bytes)) {
+                        MarkdownArchive.parse(bytes, limits)
+                    } else {
+                        val text = bytes.toString(StandardCharsets.UTF_8)
+                        if (BackupCodec.looksEncrypted(text)) {
+                            throw BackupFormatMismatchException(
+                                "Selected file is an encrypted backup",
+                            )
+                        }
+                        BackupCodec.decodePlaintext(text, limits)
+                    }
+                }
+            }
+            importDocument(document, limits)
+        } catch (error: BackupDecryptionException) {
+            ImportResult.Failure(BackupError.DECRYPTION_FAILED)
+        } catch (error: BackupVersionException) {
+            ImportResult.Failure(BackupError.UNSUPPORTED_VERSION)
+        } catch (error: BackupSizeLimitException) {
+            ImportResult.Failure(BackupError.SIZE_LIMIT_EXCEEDED)
+        } catch (error: BackupFormatMismatchException) {
+            ImportResult.Failure(BackupError.FORMAT_MISMATCH)
+        } catch (error: BackupFormatException) {
+            ImportResult.Failure(BackupError.INVALID_FORMAT)
+        } catch (error: IOException) {
+            ImportResult.Failure(BackupError.IO)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            ImportResult.Failure(BackupError.UNREADABLE)
+        }
+    }
+
+    private fun isZip(bytes: ByteArray): Boolean =
+        bytes.size >= 4 &&
+            bytes[0] == 0x50.toByte() &&
+            bytes[1] == 0x4B.toByte()
 
     suspend fun importDocument(
         document: BackupDocument,

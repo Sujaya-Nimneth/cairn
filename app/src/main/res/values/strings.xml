@@ -214,8 +214,12 @@
     <string name="settings_import_io">Could not read the selected file.</string>
     <string name="settings_file_picker_unavailable">No system file picker is available on this device.</string>
     <string name="settings_plaintext_warning_title">Export plaintext?</string>
-    <string name="settings_plaintext_warning_message">The exported file is not encrypted. Anyone who can read the file can read your notes.</string>
+    <string name="settings_plaintext_warning_message">The exported JSON file is unencrypted. Anyone who can access it can read all of your notes, including archived and trashed notes.</string>
+    <string name="settings_plaintext_markdown_warning_message">The exported Markdown ZIP and its manifest.json are unencrypted. Anyone who can access the archive can read all of your notes, including archived and trashed notes.</string>
     <string name="settings_plaintext_export_action">Export anyway</string>
+    <string name="settings_import_recovery_title">Import oversized backup?</string>
+    <string name="settings_import_recovery_message">This backup exceeds standard Cairn limits. You can import it using expanded recovery limits if you trust the file.</string>
+    <string name="settings_import_recovery_action">Import with recovery limits</string>
     <string name="settings_danger">Danger zone</string>
     <string name="settings_wipe">Wipe all local data</string>
     <string name="settings_wipe_supporting">Deletes the encrypted database, preferences, and Keystore keys.</string>
