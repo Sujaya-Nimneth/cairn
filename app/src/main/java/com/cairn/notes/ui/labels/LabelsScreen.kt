@@ -15,9 +15,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -117,7 +117,7 @@ fun LabelsScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     AstryxEmptyState(
-                        icon = Icons.Outlined.Label,
+                        icon = Icons.AutoMirrored.Outlined.Label,
                         title = stringResource(R.string.labels_empty_title),
                         message = stringResource(R.string.labels_empty_message),
                     )
@@ -147,7 +147,7 @@ fun LabelsScreen(
                             horizontalArrangement = Arrangement.spacedBy(spacing.space3),
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Label,
+                                imageVector = Icons.AutoMirrored.Outlined.Label,
                                 contentDescription = null,
                                 tint = colors.iconSecondary,
                                 modifier = Modifier.size(sizing.iconMd),

@@ -26,6 +26,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Label
+import androidx.compose.material.icons.automirrored.outlined.Notes
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Check
@@ -33,9 +35,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DragHandle
-import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.Notes
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
@@ -62,8 +62,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -174,7 +176,7 @@ fun NoteEditorScreen(
                     onClick = { showColorSheet = true },
                 )
                 AstryxIconButton(
-                    icon = Icons.Outlined.Label,
+                    icon = Icons.AutoMirrored.Outlined.Label,
                     contentDescription = stringResource(R.string.editor_labels),
                     onClick = { showLabelSheet = true },
                 )
@@ -272,7 +274,7 @@ fun NoteEditorScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     AstryxEmptyState(
-                        icon = Icons.Outlined.Notes,
+                        icon = Icons.AutoMirrored.Outlined.Notes,
                         title = stringResource(R.string.editor_missing_title),
                         message = stringResource(R.string.editor_missing_message),
                         action = {
@@ -445,10 +447,12 @@ private fun ChecklistEditor(
     val spacing = AstryxTheme.spacing
 
     Column(verticalArrangement = Arrangement.spacedBy(spacing.space1)) {
-        items.forEach { item ->
+        items.forEachIndexed { index, item ->
             key(item.id) {
                 ChecklistRow(
                     item = item,
+                    canMoveUp = index > 0,
+                    canMoveDown = index < items.lastIndex,
                     onToggle = { onToggle(item.id) },
                     onTextChange = { text -> onTextChange(item.id, text) },
                     onRemove = { onRemove(item.id) },
@@ -477,6 +481,8 @@ private fun ChecklistEditor(
 @Composable
 private fun ChecklistRow(
     item: ChecklistItem,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
     onToggle: () -> Unit,
     onTextChange: (String) -> Unit,
     onRemove: () -> Unit,
@@ -492,6 +498,8 @@ private fun ChecklistRow(
     var accumulated by remember(item.id) { mutableStateOf(0f) }
     val toggleInteraction = remember { MutableInteractionSource() }
     val dragDescription = stringResource(R.string.editor_drag_item)
+    val moveUpLabel = stringResource(R.string.editor_move_item_up)
+    val moveDownLabel = stringResource(R.string.editor_move_item_down)
 
     Row(
         modifier = Modifier
@@ -570,7 +578,27 @@ private fun ChecklistRow(
                         onDragCancel = { accumulated = 0f },
                     )
                 }
-                .semantics { contentDescription = dragDescription },
+                .semantics {
+                    contentDescription = dragDescription
+                    customActions = buildList {
+                        if (canMoveUp) {
+                            add(
+                                CustomAccessibilityAction(moveUpLabel) {
+                                    onMoveUp()
+                                    true
+                                },
+                            )
+                        }
+                        if (canMoveDown) {
+                            add(
+                                CustomAccessibilityAction(moveDownLabel) {
+                                    onMoveDown()
+                                    true
+                                },
+                            )
+                        }
+                    }
+                },
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -674,7 +702,7 @@ private fun LabelSheet(
                         horizontalArrangement = Arrangement.spacedBy(spacing.space3),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Label,
+                            imageVector = Icons.AutoMirrored.Outlined.Label,
                             contentDescription = null,
                             tint = colors.iconSecondary,
                             modifier = Modifier.size(sizing.iconMd),

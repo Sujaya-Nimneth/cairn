@@ -19,12 +19,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Label
+import androidx.compose.material.icons.automirrored.outlined.Notes
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Notes
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -112,7 +112,7 @@ fun DrawerContent(
 
         item {
             DrawerRow(
-                icon = Icons.Outlined.Notes,
+                icon = Icons.AutoMirrored.Outlined.Notes,
                 label = stringResource(R.string.nav_all_notes),
                 selected = mode == NoteMode.NOTES,
                 onClick = { onNavigateMode(NoteMode.NOTES) },
@@ -181,7 +181,7 @@ fun DrawerContent(
         } else {
             items(items = labels, key = { it.label.id }) { summary ->
                 DrawerRow(
-                    icon = Icons.Outlined.Label,
+                    icon = Icons.AutoMirrored.Outlined.Label,
                     label = summary.label.name,
                     selected = selectedLabelId == summary.label.id,
                     badgeCount = summary.noteCount,
@@ -316,7 +316,7 @@ fun NotesRail(
             }
             Spacer(Modifier.size(spacing.space2))
             RailItem(
-                icon = Icons.Outlined.Notes,
+                icon = Icons.AutoMirrored.Outlined.Notes,
                 label = stringResource(R.string.nav_all_notes),
                 selected = mode == NoteMode.NOTES,
                 onClick = { onNavigateMode(NoteMode.NOTES) },
@@ -334,7 +334,7 @@ fun NotesRail(
                 onClick = { onNavigateMode(NoteMode.TRASH) },
             )
             RailItem(
-                icon = Icons.Outlined.Label,
+                icon = Icons.AutoMirrored.Outlined.Label,
                 label = stringResource(R.string.nav_labels),
                 selected = false,
                 onClick = onLabels,

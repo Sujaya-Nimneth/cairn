@@ -253,7 +253,7 @@ class NoteEditorViewModel @Inject constructor(
     fun addChecklistItem() {
         _state.update { current ->
             current.copy(
-                checklist = current.checklist + ChecklistItem(sortOrder = current.checklist.size),
+                checklist = NoteOrdering.insertUnchecked(current.checklist, ChecklistItem()),
             )
         }
         markEdited()
