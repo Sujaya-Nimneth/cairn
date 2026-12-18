@@ -72,3 +72,38 @@ fun CairnConfirmDialog(
         },
     )
 }
+
+@Composable
+fun CairnNoticeDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+) {
+    val colors = AstryxTheme.colors
+    val shapes = AstryxTheme.shapes
+    val typography = AstryxTheme.typography
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.backgroundPopover,
+        titleContentColor = colors.textPrimary,
+        textContentColor = colors.textSecondary,
+        tonalElevation = AstryxTheme.elevation.none,
+        shape = shapes.page,
+        title = {
+            Text(text = title, style = typography.heading4, color = colors.textPrimary)
+        },
+        text = {
+            Text(text = message, style = typography.body, color = colors.textSecondary)
+        },
+        confirmButton = {
+            AstryxButton(
+                label = confirmLabel,
+                onClick = onDismiss,
+                variant = AstryxButtonVariant.PRIMARY,
+                size = AstryxControlSize.SMALL,
+            )
+        },
+    )
+}

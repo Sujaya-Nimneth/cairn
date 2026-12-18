@@ -133,10 +133,12 @@ fun NoteEditorScreen(
         if (state.saveFailed) exiting = false
     }
 
-    val subtitle = when {
-        state.saving -> stringResource(R.string.editor_saving)
-        state.saveFailed -> stringResource(R.string.editor_save_failed)
-        else -> stringResource(R.string.editor_saved)
+    val subtitle = when (state.saveStatus) {
+        NoteEditorViewModel.SaveStatus.IDLE -> stringResource(R.string.vault_status)
+        NoteEditorViewModel.SaveStatus.DIRTY -> stringResource(R.string.editor_unsaved)
+        NoteEditorViewModel.SaveStatus.SAVING -> stringResource(R.string.editor_saving)
+        NoteEditorViewModel.SaveStatus.SAVED -> stringResource(R.string.editor_saved)
+        NoteEditorViewModel.SaveStatus.FAILED -> stringResource(R.string.editor_save_failed)
     }
 
     Column(

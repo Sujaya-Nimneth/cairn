@@ -31,6 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.security.GeneralSecurityException
 import javax.crypto.Cipher
 import javax.inject.Inject
@@ -61,7 +62,7 @@ class VaultSession internal constructor(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val timerDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
-) {
+) : VaultSaveCoordinator {
 
     @Inject
     constructor(
@@ -93,6 +94,9 @@ class VaultSession internal constructor(
     private val _state = MutableStateFlow<LockState>(LockState.Initializing)
     val state: StateFlow<LockState> = _state.asStateFlow()
 
+    private val _interruptedSaveNotice = MutableStateFlow(false)
+    override val interruptedSaveNotice: StateFlow<Boolean> = _interruptedSaveNotice.asStateFlow()
+
     private val stateLock = Any()
     private val transitionMutex = Mutex()
 
@@ -119,6 +123,12 @@ class VaultSession internal constructor(
 
     /** Incremented each time a new [LockState.Unlocked] session is published. */
     private var unlockEpoch = 0L
+
+    /** Temporarily equals the closing session's [unlockEpoch] while bounded teardown flushes run. */
+    private var closingUnlockEpoch: Long? = null
+
+    private var nextFlushRegistrationId = 0L
+    private val pendingFlushes = mutableMapOf<Long, MutableMap<Long, suspend () -> Boolean>>()
 
     init {
         scope.launch {
@@ -447,13 +457,56 @@ class VaultSession internal constructor(
         }
     }
 
+    override fun currentUnlockEpoch(): Long? = synchronized(stateLock) {
+        if (_state.value == LockState.Unlocked) unlockEpoch else null
+    }
+
+    override fun isSessionEpochActive(expectedUnlockEpoch: Long): Boolean = synchronized(stateLock) {
+        (_state.value == LockState.Unlocked && unlockEpoch == expectedUnlockEpoch) ||
+            closingUnlockEpoch == expectedUnlockEpoch
+    }
+
+    override fun registerPendingFlush(
+        expectedUnlockEpoch: Long,
+        flush: suspend () -> Boolean,
+    ): () -> Unit {
+        val registrationId = synchronized(stateLock) {
+            if (_state.value != LockState.Unlocked || unlockEpoch != expectedUnlockEpoch) {
+                return {}
+            }
+            val id = ++nextFlushRegistrationId
+            pendingFlushes.getOrPut(expectedUnlockEpoch) { linkedMapOf() }[id] = flush
+            id
+        }
+        return {
+            synchronized(stateLock) {
+                val map = pendingFlushes[expectedUnlockEpoch]
+                map?.remove(registrationId)
+                if (map?.isEmpty() == true) {
+                    pendingFlushes.remove(expectedUnlockEpoch)
+                }
+            }
+        }
+    }
+
+    override fun recordInterruptedSave() {
+        _interruptedSaveNotice.value = true
+    }
+
+    override fun acknowledgeInterruptedSave() {
+        _interruptedSaveNotice.value = false
+    }
+
     /**
      * Flips the state to [LockState.Locked] synchronously so the UI unmounts,
-     * then closes SQLCipher and clears the key off the main thread. Also
-     * invalidates any pending unlock, create, or biometric prompt attempt.
+     * runs any bounded pending editor flush, then closes SQLCipher and clears
+     * the key off the main thread. Also invalidates any pending unlock, create,
+     * or biometric prompt attempt.
      */
     fun lock() {
         var signal: CompletableDeferred<Unit>? = null
+        var flushes: List<suspend () -> Boolean> = emptyList()
+        var closingEpoch: Long? = null
         synchronized(stateLock) {
             epoch++
             biometricUnlockEpoch = null
@@ -461,15 +514,42 @@ class VaultSession internal constructor(
             backgroundedAt = null
             externalFlowDepth = 0
             if (_state.value != LockState.Unlocked) return
+            closingEpoch = unlockEpoch
+            closingUnlockEpoch = closingEpoch
+            flushes = pendingFlushes.remove(closingEpoch)?.values?.toList().orEmpty()
             _state.value = if (lastMetadata != null) LockState.Locked else LockState.NoVault
             signal = CompletableDeferred<Unit>().also { teardown = it }
         }
         val closeSignal = signal ?: return
         ioScope.launch {
             try {
+                if (flushes.isNotEmpty()) {
+                    val flushedAll = withTimeoutOrNull(pendingFlushTimeoutMs) {
+                        var allSucceeded = true
+                        for (flush in flushes) {
+                            val ok = try {
+                                flush()
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Throwable) {
+                                false
+                            }
+                            if (!ok) allSucceeded = false
+                        }
+                        allSucceeded
+                    } ?: false
+                    if (!flushedAll) {
+                        _interruptedSaveNotice.value = true
+                    }
+                }
+            } finally {
+                synchronized(stateLock) {
+                    if (closingUnlockEpoch == closingEpoch) {
+                        closingUnlockEpoch = null
+                    }
+                }
                 runCatching { databaseProvider.close() }
                 keyStore.clear()
-            } finally {
                 synchronized(stateLock) {
                     if (teardown === closeSignal) teardown = null
                 }
@@ -729,6 +809,9 @@ class VaultSession internal constructor(
             cancelScheduledWorkLocked()
             externalFlowDepth = 0
             backgroundedAt = null
+            pendingFlushes.clear()
+            closingUnlockEpoch = null
+            _interruptedSaveNotice.value = false
             _state.value = LockState.Wiping
             teardown
         }
