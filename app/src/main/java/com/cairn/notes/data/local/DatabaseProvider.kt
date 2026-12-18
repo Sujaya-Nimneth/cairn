@@ -28,45 +28,59 @@ interface VaultDatabaseProvider {
  */
 @Singleton
 class DatabaseProvider @Inject constructor(
-    @ApplicationContext private val context: Context,
+    @param:ApplicationContext private val context: Context,
 ) : VaultDatabaseProvider {
 
     @Volatile
     private var database: CairnDatabase? = null
 
+    private var activePassphrase: ByteArray? = null
+
     @Synchronized
     override fun open(dek: ByteArray) {
         if (database != null) return
 
-        // SQLCipher takes ownership of this copy and clears it after opening
-        // the connection (clearPassphrase = true).
+        // SupportOpenHelperFactory's boolean enables write-ahead logging (not key
+        // clearing). SQLCipher's SQLiteOpenHelper retains the passed byte[] for the
+        // lifetime of the connection, so we own this copy and zeroize it on close
+        // or failed open.
         val passphrase = dek.copyOf()
-        val factory = SupportOpenHelperFactory(passphrase, null, true)
-        val opened = Room.databaseBuilder(
-            context,
-            CairnDatabase::class.java,
-            CairnDatabase.NAME,
-        )
-            .openHelperFactory(factory)
-            .addMigrations(CairnDatabase.MIGRATION_1_2)
-            .build()
-
-        // Force the key check now so a bad key fails during unlock, not on the
-        // first UI query.
+        var opened: CairnDatabase? = null
         try {
+            val factory = SupportOpenHelperFactory(passphrase, null, true)
+            opened = Room.databaseBuilder(
+                context,
+                CairnDatabase::class.java,
+                CairnDatabase.NAME,
+            )
+                .openHelperFactory(factory)
+                .addMigrations(CairnDatabase.MIGRATION_1_2)
+                .build()
+
+            // Force the key check now so a bad key fails during unlock, not on the
+            // first UI query.
             opened.openHelper.writableDatabase
+            database = opened
+            activePassphrase = passphrase
         } catch (throwable: Throwable) {
-            opened.close()
+            runCatching { opened?.close() }
+            passphrase.fill(0)
             throw throwable
         }
-        database = opened
     }
 
     @Synchronized
     override fun close() {
-        database?.close()
-        database = null
+        try {
+            database?.close()
+        } finally {
+            database = null
+            activePassphrase?.fill(0)
+            activePassphrase = null
+        }
     }
+
+    internal fun activePassphraseForTest(): ByteArray? = activePassphrase
 
     fun requireDatabase(): CairnDatabase =
         database ?: throw VaultLockedException()

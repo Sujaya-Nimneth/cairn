@@ -16,15 +16,26 @@ import com.cairn.notes.domain.model.VaultMetadataLoadResult
 import com.cairn.notes.domain.repository.SettingsRepository
 import com.cairn.notes.domain.repository.VaultMetadataStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -303,18 +314,226 @@ class VaultSessionTest {
         assertEquals(LockState.Initializing, session.state.value)
     }
 
+    @Test
+    fun `screen off during createVault open prevents unlock and leaves recoverable locked vault`() =
+        runTest {
+            val db = FakeDatabaseProvider()
+            val keyStore = VaultKeyStore()
+            val session = newSession(db = db, keyStore = keyStore)
+            session.initialize()
+
+            db.pauseNextOpen()
+            val createDeferred = async { session.createVault(passphrase.copyOf()) }
+            db.awaitOpenEntered()
+
+            session.onScreenOff()
+            db.resumeOpen()
+
+            val outcome = createDeferred.await()
+            assertEquals(VaultOutcome.Failure(VaultError.LOCKED), outcome)
+            assertEquals(LockState.Locked, session.state.value)
+            assertFalse(db.isOpen())
+            assertFalse(keyStore.isUnlocked())
+
+            assertEquals(VaultOutcome.Success, session.unlock(passphrase.copyOf()))
+            assertEquals(LockState.Unlocked, session.state.value)
+            assertTrue(db.isOpen())
+        }
+
+    @Test
+    fun `immediate background lock during password unlock closes database and stays locked`() =
+        runTest {
+            val db = FakeDatabaseProvider()
+            val keyStore = VaultKeyStore()
+            val session = newSession(db = db, keyStore = keyStore)
+            session.initialize()
+            assertEquals(VaultOutcome.Success, session.createVault(passphrase.copyOf()))
+            session.lock()
+            session.awaitTeardownForTest()
+
+            db.pauseNextOpen()
+            val unlockDeferred = async { session.unlock(passphrase.copyOf()) }
+            db.awaitOpenEntered()
+
+            session.onAppBackgrounded()
+            db.resumeOpen()
+
+            val outcome = unlockDeferred.await()
+            assertEquals(VaultOutcome.Failure(VaultError.LOCKED), outcome)
+            assertEquals(LockState.Locked, session.state.value)
+            assertFalse(db.isOpen())
+            assertFalse(keyStore.isUnlocked())
+
+            session.onAppForegrounded()
+            assertEquals(VaultOutcome.Success, session.unlock(passphrase.copyOf()))
+            assertEquals(LockState.Unlocked, session.state.value)
+        }
+
+    @Test
+    fun `screen off during biometric prompt or database open blocks biometric unlock`() =
+        runTest {
+            val db = FakeDatabaseProvider()
+            val keyStore = VaultKeyStore()
+            val biometric = FakeBiometricVaultKey()
+            val session = newSession(db = db, keyStore = keyStore, biometric = biometric)
+            session.initialize()
+            assertEquals(VaultOutcome.Success, session.createVault(passphrase.copyOf()))
+            val enrollCipher = requireNotNull(session.prepareBiometricEnrollmentCipher())
+            assertTrue(session.enableBiometric(enrollCipher))
+            session.lock()
+            session.awaitTeardownForTest()
+
+            // Case A: screen off before biometric prompt callback executes.
+            val staleCipher = requireNotNull(session.prepareBiometricUnlockCipher())
+            session.onScreenOff()
+            val preOpenOutcome = session.unlockWithBiometric(staleCipher)
+            assertEquals(VaultOutcome.Failure(VaultError.LOCKED), preOpenOutcome)
+            assertEquals(LockState.Locked, session.state.value)
+            assertFalse(db.isOpen())
+
+            // Case B: screen off while DB is opening during biometric unlock.
+            val liveCipher = requireNotNull(session.prepareBiometricUnlockCipher())
+            db.pauseNextOpen()
+            val bioDeferred = async { session.unlockWithBiometric(liveCipher) }
+            db.awaitOpenEntered()
+
+            session.onScreenOff()
+            db.resumeOpen()
+
+            val midOpenOutcome = bioDeferred.await()
+            assertEquals(VaultOutcome.Failure(VaultError.LOCKED), midOpenOutcome)
+            assertEquals(LockState.Locked, session.state.value)
+            assertFalse(db.isOpen())
+            assertFalse(keyStore.isUnlocked())
+
+            // Next biometric unlock succeeds cleanly.
+            val freshCipher = requireNotNull(session.prepareBiometricUnlockCipher())
+            assertEquals(VaultOutcome.Success, session.unlockWithBiometric(freshCipher))
+            assertEquals(LockState.Unlocked, session.state.value)
+        }
+
+    @Test
+    fun `cancelling unlock mid-open closes database and clears keys`() = runTest {
+        val db = FakeDatabaseProvider()
+        val keyStore = VaultKeyStore()
+        val session = newSession(db = db, keyStore = keyStore)
+        session.initialize()
+        assertTrue(session.createVault(passphrase.copyOf()) is VaultOutcome.Success)
+        session.lock()
+        session.awaitTeardownForTest()
+
+        db.pauseNextOpen()
+        val unlockJob = async { session.unlock(passphrase.copyOf()) }
+        db.awaitOpenEntered()
+
+        unlockJob.cancel()
+        db.resumeOpen()
+        runCatching { unlockJob.await() }
+
+        assertEquals(LockState.Locked, session.state.value)
+        assertFalse(db.isOpen())
+        assertFalse(keyStore.isUnlocked())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `delayed auto-lock respects elapsed time across background open and timeout`() = runTest {
+        var now = 1_000L
+        val timerDispatcher = StandardTestDispatcher(testScheduler)
+        val settings = FakeSettingsRepository()
+        settings.setAutoLock(AutoLockInterval.ONE_MINUTE)
+        val db = FakeDatabaseProvider()
+        val keyStore = VaultKeyStore()
+        val session = newSession(
+            settings = settings,
+            db = db,
+            keyStore = keyStore,
+            elapsedRealtime = { now },
+            timerDispatcher = timerDispatcher,
+        )
+        session.initialize()
+        assertTrue(session.createVault(passphrase.copyOf()) is VaultOutcome.Success)
+        session.lock()
+        session.awaitTeardownForTest()
+
+        // Case A: backgrounded during open, open completes before 60s -> stays unlocked until 60s expires.
+        db.pauseNextOpen()
+        val unlock1 = async { session.unlock(passphrase.copyOf()) }
+        db.awaitOpenEntered()
+        session.onAppBackgrounded()
+        now += 10_000L
+        db.resumeOpen()
+        assertEquals(VaultOutcome.Success, unlock1.await())
+        assertEquals(LockState.Unlocked, session.state.value)
+
+        now += 50_000L
+        advanceTimeBy(50_000L)
+        runCurrent()
+        assertEquals(LockState.Locked, session.state.value)
+        session.awaitTeardownForTest()
+        assertFalse(db.isOpen())
+
+        // Case B: backgrounded during open, >60s elapses before open finishes -> open rejected.
+        session.onAppForegrounded()
+        db.pauseNextOpen()
+        val unlock2 = async { session.unlock(passphrase.copyOf()) }
+        db.awaitOpenEntered()
+        session.onAppBackgrounded()
+        now += AutoLockInterval.ONE_MINUTE.millis
+        db.resumeOpen()
+        val outcome2 = unlock2.await()
+        assertTrue(outcome2 is VaultOutcome.Failure && outcome2.error == VaultError.LOCKED)
+        assertEquals(LockState.Locked, session.state.value)
+        assertFalse(db.isOpen())
+        assertFalse(keyStore.isUnlocked())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `external flow timeout locks vault automatically`() = runTest {
+        val timerDispatcher = StandardTestDispatcher(testScheduler)
+        val db = FakeDatabaseProvider()
+        val keyStore = VaultKeyStore()
+        val session = newSession(
+            db = db,
+            keyStore = keyStore,
+            externalFlowTimeoutMs = 5_000L,
+            timerDispatcher = timerDispatcher,
+        )
+        session.initialize()
+        assertTrue(session.createVault(passphrase.copyOf()) is VaultOutcome.Success)
+
+        session.beginExternalFlow()
+        advanceTimeBy(4_999L)
+        runCurrent()
+        assertEquals(LockState.Unlocked, session.state.value)
+
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(LockState.Locked, session.state.value)
+        session.awaitTeardownForTest()
+        assertFalse(db.isOpen())
+        assertFalse(keyStore.isUnlocked())
+    }
+
     private fun newSession(
         metadataStore: FakeMetadataStore = FakeMetadataStore(),
         settings: FakeSettingsRepository = FakeSettingsRepository(),
         db: FakeDatabaseProvider = FakeDatabaseProvider(),
         keyStore: VaultKeyStore = VaultKeyStore(),
         biometric: FakeBiometricVaultKey = FakeBiometricVaultKey(),
+        elapsedRealtime: () -> Long = { 0L },
+        externalFlowTimeoutMs: Long = 120_000L,
+        timerDispatcher: CoroutineDispatcher = Dispatchers.Default,
     ): VaultSession = VaultSession(
         metadataStore = metadataStore,
         settingsRepository = settings,
         databaseProvider = db,
         keyStore = keyStore,
         biometricVaultKey = biometric,
+        elapsedRealtime = elapsedRealtime,
+        externalFlowTimeoutMs = externalFlowTimeoutMs,
+        timerDispatcher = timerDispatcher,
     )
 
     private class FakeMetadataStore : VaultMetadataStore {
@@ -401,7 +620,38 @@ class VaultSessionTest {
         @Volatile
         var lastDek: ByteArray? = null
 
+        @Volatile
+        private var enteredSignal: CompletableDeferred<Unit>? = null
+
+        @Volatile
+        private var releaseLatch: CountDownLatch? = null
+
+        fun pauseNextOpen() {
+            enteredSignal = CompletableDeferred()
+            releaseLatch = CountDownLatch(1)
+        }
+
+        suspend fun awaitOpenEntered() {
+            val signal = enteredSignal ?: error("pauseNextOpen() was not called")
+            signal.await()
+        }
+
+        fun resumeOpen() {
+            releaseLatch?.countDown()
+        }
+
         override fun open(dek: ByteArray) {
+            val entered = enteredSignal
+            val release = releaseLatch
+            if (entered != null && release != null) {
+                enteredSignal = null
+                entered.complete(Unit)
+                try {
+                    assertTrue("Timed out waiting to resume open", release.await(5, TimeUnit.SECONDS))
+                } finally {
+                    releaseLatch = null
+                }
+            }
             failNextOpen?.let { error ->
                 failNextOpen = null
                 throw error
