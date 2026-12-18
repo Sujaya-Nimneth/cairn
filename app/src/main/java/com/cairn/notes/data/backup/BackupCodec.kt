@@ -42,10 +42,12 @@ object BackupCodec {
         document: BackupDocument,
         passphrase: CharArray,
         random: SecureRandomSource = DefaultSecureRandomSource(),
+        limits: BackupLimits = BackupLimits.STANDARD,
     ): String {
         require(passphrase.size >= MIN_PASSPHRASE_LENGTH) {
             "Backup passphrase must be at least $MIN_PASSPHRASE_LENGTH characters"
         }
+        val plaintext = encodePlaintext(document, limits).toByteArray(StandardCharsets.UTF_8)
         val salt = KeyDerivation.randomSalt(random)
         val iterations = KeyDerivation.DEFAULT_ITERATIONS
         val key = KeyDerivation.deriveKey(
@@ -54,10 +56,6 @@ object BackupCodec {
             iterations = iterations,
         )
         return try {
-            val plaintext = json.encodeToString(
-                BackupDocument.serializer(),
-                document.copy(format = BackupDocument.FORMAT, version = BackupDocument.VERSION),
-            ).toByteArray(StandardCharsets.UTF_8)
             val blob = try {
                 AesGcmCipher.encrypt(
                     key,
@@ -86,13 +84,24 @@ object BackupCodec {
                 ),
                 ciphertext = Base64.getEncoder().encodeToString(blob),
             )
-            json.encodeToString(EncryptedBackupEnvelope.serializer(), envelope)
+            val encoded = json.encodeToString(EncryptedBackupEnvelope.serializer(), envelope)
+            if (encoded.toByteArray(StandardCharsets.UTF_8).size > limits.maxEncodedFileBytes) {
+                throw BackupSizeLimitException("Encrypted backup exceeds maximum supported size")
+            }
+            encoded
         } finally {
             key.fill(0)
         }
     }
 
-    fun decrypt(envelopeJson: String, passphrase: CharArray): BackupDocument {
+    fun decrypt(
+        envelopeJson: String,
+        passphrase: CharArray,
+        limits: BackupLimits = BackupLimits.STANDARD,
+    ): BackupDocument {
+        if (envelopeJson.toByteArray(StandardCharsets.UTF_8).size > limits.maxEncodedFileBytes) {
+            throw BackupSizeLimitException("Encrypted backup exceeds maximum supported size")
+        }
         val envelope = try {
             json.decodeFromString(EncryptedBackupEnvelope.serializer(), envelopeJson)
         } catch (error: SerializationException) {
@@ -172,6 +181,9 @@ object BackupCodec {
                 throw BackupFormatException("Malformed ciphertext")
             }
             try {
+                if (plaintext.size > limits.maxPlaintextJsonBytes) {
+                    throw BackupSizeLimitException("Decrypted backup exceeds maximum supported size")
+                }
                 val document = json.decodeFromString(
                     BackupDocument.serializer(),
                     plaintext.toString(StandardCharsets.UTF_8),
@@ -182,7 +194,14 @@ object BackupCodec {
                 if (document.version > BackupDocument.VERSION) {
                     throw BackupVersionException("Unsupported document version ${document.version}")
                 }
+                BackupValidator.validateDocument(document, limits)
                 document
+            } catch (error: BackupSizeLimitException) {
+                throw error
+            } catch (error: BackupFormatException) {
+                throw error
+            } catch (error: BackupVersionException) {
+                throw error
             } catch (error: SerializationException) {
                 throw BackupFormatException("Backup content is not a Cairn document")
             } catch (error: IllegalArgumentException) {
@@ -195,7 +214,13 @@ object BackupCodec {
         }
     }
 
-    fun decodePlaintext(jsonText: String): BackupDocument {
+    fun decodePlaintext(
+        jsonText: String,
+        limits: BackupLimits = BackupLimits.STANDARD,
+    ): BackupDocument {
+        if (jsonText.toByteArray(StandardCharsets.UTF_8).size > limits.maxPlaintextJsonBytes) {
+            throw BackupSizeLimitException("JSON backup exceeds maximum supported size")
+        }
         val document = try {
             json.decodeFromString(BackupDocument.serializer(), jsonText)
         } catch (error: SerializationException) {
@@ -209,13 +234,24 @@ object BackupCodec {
         if (document.version > BackupDocument.VERSION) {
             throw BackupVersionException("Unsupported document version ${document.version}")
         }
+        BackupValidator.validateDocument(document, limits)
         return document
     }
 
-    fun encodePlaintext(document: BackupDocument): String = json.encodeToString(
-        BackupDocument.serializer(),
-        document.copy(format = BackupDocument.FORMAT, version = BackupDocument.VERSION),
-    )
+    fun encodePlaintext(
+        document: BackupDocument,
+        limits: BackupLimits = BackupLimits.STANDARD,
+    ): String {
+        BackupValidator.validateDocument(document, limits)
+        val encoded = json.encodeToString(
+            BackupDocument.serializer(),
+            document.copy(format = BackupDocument.FORMAT, version = BackupDocument.VERSION),
+        )
+        if (encoded.toByteArray(StandardCharsets.UTF_8).size > limits.maxPlaintextJsonBytes) {
+            throw BackupSizeLimitException("Backup JSON exceeds maximum supported size")
+        }
+        return encoded
+    }
 
     fun looksEncrypted(text: String): Boolean =
         Regex("\"format\"\\s*:\\s*\"${EncryptedBackupEnvelope.FORMAT}\"").containsMatchIn(text)

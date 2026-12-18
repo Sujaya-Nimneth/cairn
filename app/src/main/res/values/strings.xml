@@ -201,12 +201,16 @@
     <string name="settings_export_action">Export backup</string>
     <string name="settings_import_action">Import backup</string>
     <string name="settings_export_success">Backup exported.</string>
+    <string name="settings_export_too_large">Backup exceeds the maximum supported export size.</string>
     <string name="settings_export_failed">Export failed.</string>
     <string name="settings_import_success">Imported %1$d notes and %2$d labels.</string>
+    <string name="settings_import_summary">Imported %1$d added, %2$d updated, %3$d skipped, and %4$d labels.</string>
     <string name="settings_import_failed">Import failed.</string>
     <string name="settings_import_decrypt_failed">Could not decrypt this backup.</string>
+    <string name="settings_import_format_mismatch">The selected file does not match this import mode.</string>
     <string name="settings_import_invalid">This file is not a valid Cairn backup.</string>
     <string name="settings_import_unsupported">This backup version is not supported.</string>
+    <string name="settings_import_too_large">This backup exceeds the standard size limits.</string>
     <string name="settings_import_io">Could not read the selected file.</string>
     <string name="settings_file_picker_unavailable">No system file picker is available on this device.</string>
     <string name="settings_plaintext_warning_title">Export plaintext?</string>

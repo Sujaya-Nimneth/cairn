@@ -1011,15 +1011,20 @@ private fun BackupPassphraseDialog(
 @Composable
 private fun SettingsViewModel.Message.text(): String = when (this) {
     SettingsViewModel.Message.ExportSuccess -> stringResource(R.string.settings_export_success)
+    SettingsViewModel.Message.ExportTooLarge -> stringResource(R.string.settings_export_too_large)
     SettingsViewModel.Message.ExportFailed -> stringResource(R.string.settings_export_failed)
     is SettingsViewModel.Message.ImportSuccess -> stringResource(
-        R.string.settings_import_success,
-        notes,
+        R.string.settings_import_summary,
+        inserted,
+        updated,
+        skipped,
         labels,
     )
     SettingsViewModel.Message.DecryptFailed -> stringResource(R.string.settings_import_decrypt_failed)
+    SettingsViewModel.Message.FormatMismatch -> stringResource(R.string.settings_import_format_mismatch)
     SettingsViewModel.Message.InvalidBackup -> stringResource(R.string.settings_import_invalid)
     SettingsViewModel.Message.UnsupportedVersion -> stringResource(R.string.settings_import_unsupported)
+    SettingsViewModel.Message.ImportTooLarge -> stringResource(R.string.settings_import_too_large)
     SettingsViewModel.Message.ImportIo -> stringResource(R.string.settings_import_io)
     SettingsViewModel.Message.ImportFailed -> stringResource(R.string.settings_import_failed)
     SettingsViewModel.Message.FilePickerUnavailable -> stringResource(R.string.settings_file_picker_unavailable)
