@@ -81,7 +81,7 @@ Verified on 2026-12-18 (AGP `8.10.1`, Kotlin `2.2.0`, Gradle `8.11.1`, JDK 21):
 | `:app:assembleDebug` | PASS |
 | `:app:assembleRelease` | PASS (R8 + resource shrinking, 0 R8 error warnings; unsigned) |
 | `:app:compileDebugAndroidTestKotlin` | PASS |
-| `:app:connectedDebugAndroidTest` (`Pixel_API_35` AVD, API 15) | 6 tests, 0 failures |
+| `:app:connectedDebugAndroidTest` (`Pixel_API_35` AVD, Android 15 / API 35) | 6 tests, 0 failures |
 | `scripts/verify-privacy.sh --self-test` | 5/5 fixture checks PASS |
 | `scripts/verify-privacy.sh --strict` | PASS (manifests, packaged debug/release APKs, runtime classpaths, sources) |
 | Packaged APK permissions (`aapt`) | `USE_BIOMETRIC`, `USE_FINGERPRINT` (<=27), `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` only |
