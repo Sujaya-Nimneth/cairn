@@ -17,6 +17,7 @@ interface VaultDatabaseProvider {
     fun open(dek: ByteArray)
     fun close()
     fun isOpen(): Boolean
+    fun hasDatabaseFiles(): Boolean
     fun deleteDatabaseFiles()
     fun deleteCache()
 }
@@ -71,6 +72,16 @@ class DatabaseProvider @Inject constructor(
         database ?: throw VaultLockedException()
 
     override fun isOpen(): Boolean = database != null
+
+    override fun hasDatabaseFiles(): Boolean {
+        val db = context.getDatabasePath(CairnDatabase.NAME)
+        return listOf(
+            db,
+            File("${db.path}-wal"),
+            File("${db.path}-shm"),
+            File("${db.path}-journal"),
+        ).any { it.exists() }
+    }
 
     override fun deleteDatabaseFiles() {
         val database = context.getDatabasePath(CairnDatabase.NAME)

@@ -13,6 +13,7 @@ import com.cairn.notes.domain.model.NoteTint
 import com.cairn.notes.domain.model.ThemePreset
 import com.cairn.notes.domain.model.BiometricMetadata
 import com.cairn.notes.domain.model.VaultMetadata
+import com.cairn.notes.domain.model.VaultMetadataLoadResult
 import kotlinx.coroutines.flow.Flow
 
 interface NotesRepository {
@@ -56,8 +57,10 @@ interface SettingsRepository {
 
 /** Persistence for wrapped key material. Never stores plaintext keys. */
 interface VaultMetadataStore {
-    suspend fun loadVaultMetadata(): VaultMetadata?
+    suspend fun loadVaultMetadataState(): VaultMetadataLoadResult
+    suspend fun saveVaultMetadataIfAbsent(metadata: VaultMetadata): Boolean
     suspend fun saveVaultMetadata(metadata: VaultMetadata)
+    suspend fun clearVaultMetadataIfMatches(metadata: VaultMetadata): Boolean
     suspend fun loadBiometricMetadata(): BiometricMetadata?
     suspend fun saveBiometricMetadata(metadata: BiometricMetadata)
     suspend fun clearBiometricMetadata()

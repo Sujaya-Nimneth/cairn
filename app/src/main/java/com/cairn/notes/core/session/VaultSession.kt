@@ -10,12 +10,15 @@ import com.cairn.notes.domain.model.AppSettings
 import com.cairn.notes.domain.model.AutoLockInterval
 import com.cairn.notes.domain.model.BiometricMetadata
 import com.cairn.notes.domain.model.VaultMetadata
+import com.cairn.notes.domain.model.VaultMetadataLoadResult
 import com.cairn.notes.domain.repository.SettingsRepository
 import com.cairn.notes.domain.repository.VaultMetadataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -91,16 +94,87 @@ class VaultSession @Inject constructor(
             synchronized(stateLock) {
                 if (_state.value != LockState.Initializing) return
             }
-            val metadata = runCatching { metadataStore.loadVaultMetadata() }.getOrNull()
-            val storedBiometric = runCatching { metadataStore.loadBiometricMetadata() }.getOrNull()
-            val validBiometric = storedBiometric?.takeIf { biometricVaultKey.hasKey(it.alias) }
-            if (storedBiometric != null && validBiometric == null) {
-                runCatching { metadataStore.clearBiometricMetadata() }
+            initializeLocked()
+        }
+    }
+
+    suspend fun retryInitialize() {
+        transitionMutex.withLock {
+            val canRetry = synchronized(stateLock) {
+                _state.value is LockState.StorageError || _state.value == LockState.Initializing
             }
+            if (!canRetry) return
             synchronized(stateLock) {
-                lastMetadata = metadata
-                biometricMetadata = validBiometric
-                _state.value = if (metadata == null) LockState.NoVault else LockState.Locked
+                _state.value = LockState.Initializing
+            }
+            initializeLocked()
+        }
+    }
+
+    private suspend fun initializeLocked() {
+        val metadataState = metadataStore.loadVaultMetadataState()
+        val hasDb = try {
+            withContext(Dispatchers.IO) { databaseProvider.hasDatabaseFiles() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            synchronized(stateLock) {
+                lastMetadata = null
+                biometricMetadata = null
+                _state.value = LockState.StorageError(VaultStorageError.UNREADABLE_STORAGE)
+            }
+            return
+        }
+
+        when (metadataState) {
+            is VaultMetadataLoadResult.Valid -> {
+                val storedBiometric = try {
+                    metadataStore.loadBiometricMetadata()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    null
+                }
+                val validBiometric = storedBiometric?.takeIf { biometricVaultKey.hasKey(it.alias) }
+                if (storedBiometric != null && validBiometric == null) {
+                    try {
+                        metadataStore.clearBiometricMetadata()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Throwable) {
+                        // Best-effort cleanup of stale biometric metadata.
+                    }
+                }
+                synchronized(stateLock) {
+                    lastMetadata = metadataState.metadata
+                    biometricMetadata = validBiometric
+                    _state.value = LockState.Locked
+                }
+            }
+            VaultMetadataLoadResult.Missing -> {
+                synchronized(stateLock) {
+                    lastMetadata = null
+                    biometricMetadata = null
+                    _state.value = if (hasDb) {
+                        LockState.StorageError(VaultStorageError.DATABASE_WITHOUT_METADATA)
+                    } else {
+                        LockState.NoVault
+                    }
+                }
+            }
+            is VaultMetadataLoadResult.Incomplete -> {
+                synchronized(stateLock) {
+                    lastMetadata = null
+                    biometricMetadata = null
+                    _state.value = LockState.StorageError(VaultStorageError.CORRUPTED_METADATA)
+                }
+            }
+            is VaultMetadataLoadResult.Unreadable -> {
+                synchronized(stateLock) {
+                    lastMetadata = null
+                    biometricMetadata = null
+                    _state.value = LockState.StorageError(VaultStorageError.UNREADABLE_STORAGE)
+                }
             }
         }
     }
@@ -110,27 +184,93 @@ class VaultSession @Inject constructor(
             try {
                 transitionMutex.withLock {
                     val startEpoch = synchronized(stateLock) {
-                        if (_state.value == LockState.Unlocked) {
+                        if (_state.value != LockState.NoVault) {
                             return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
                         }
                         epoch
                     }
+                    if (passphrase.size < VaultCrypto.MIN_PASSPHRASE_LENGTH) {
+                        return@withLock VaultOutcome.Failure(VaultError.WEAK_PASSPHRASE)
+                    }
+
+                    val currentMetadataState = metadataStore.loadVaultMetadataState()
+                    val hasDb = try {
+                        withContext(Dispatchers.IO) { databaseProvider.hasDatabaseFiles() }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Throwable) {
+                        synchronized(stateLock) {
+                            _state.value = LockState.StorageError(VaultStorageError.UNREADABLE_STORAGE)
+                        }
+                        return@withLock VaultOutcome.Failure(VaultError.STORAGE)
+                    }
+                    if (currentMetadataState !is VaultMetadataLoadResult.Missing || hasDb) {
+                        initializeLocked()
+                        return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
+                    }
+
                     val created = try {
                         VaultCrypto.create(passphrase)
                     } catch (error: IllegalArgumentException) {
                         return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
                     }
                     try {
-                        metadataStore.saveVaultMetadata(created.metadata)
-                        synchronized(stateLock) { lastMetadata = created.metadata }
-                        if (openAndInstall(created.dek, startEpoch)) {
-                            synchronized(stateLock) { biometricMetadata = null }
-                            VaultOutcome.Success
-                        } else {
+                        val written = try {
+                            metadataStore.saveVaultMetadataIfAbsent(created.metadata)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Throwable) {
+                            return@withLock VaultOutcome.Failure(VaultError.STORAGE)
+                        }
+                        if (!written) {
+                            initializeLocked()
+                            return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
+                        }
+                        synchronized(stateLock) {
+                            lastMetadata = created.metadata
+                            biometricMetadata = null
+                        }
+                        try {
+                            if (openAndInstall(created.dek, startEpoch)) {
+                                VaultOutcome.Success
+                            } else {
+                                synchronized(stateLock) {
+                                    _state.value = LockState.Locked
+                                }
+                                VaultOutcome.Failure(VaultError.LOCKED)
+                            }
+                        } catch (cancelled: CancellationException) {
+                            synchronized(stateLock) {
+                                if (_state.value == LockState.NoVault) {
+                                    _state.value = LockState.Locked
+                                }
+                            }
+                            throw cancelled
+                        } catch (error: Throwable) {
+                            val dbCreated = runCatching {
+                                withContext(NonCancellable + Dispatchers.IO) {
+                                    databaseProvider.hasDatabaseFiles()
+                                }
+                            }.getOrDefault(true)
+                            val rolledBack = if (!dbCreated) {
+                                runCatching {
+                                    withContext(NonCancellable) {
+                                        metadataStore.clearVaultMetadataIfMatches(created.metadata)
+                                    }
+                                }.getOrDefault(false)
+                            } else {
+                                false
+                            }
+                            synchronized(stateLock) {
+                                if (rolledBack) {
+                                    lastMetadata = null
+                                    _state.value = LockState.NoVault
+                                } else {
+                                    _state.value = LockState.Locked
+                                }
+                            }
                             VaultOutcome.Failure(VaultError.STORAGE)
                         }
-                    } catch (error: Throwable) {
-                        VaultOutcome.Failure(VaultError.STORAGE)
                     } finally {
                         created.dek.fill(0)
                     }
@@ -148,11 +288,21 @@ class VaultSession @Inject constructor(
                         if (_state.value == LockState.Unlocked) {
                             return@withLock VaultOutcome.Success
                         }
+                        if (_state.value != LockState.Locked) {
+                            return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
+                        }
                         epoch
                     }
                     val metadata = synchronized(stateLock) { lastMetadata }
-                        ?: runCatching { metadataStore.loadVaultMetadata() }.getOrNull()
-                        ?: return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
+                        ?: when (val loaded = metadataStore.loadVaultMetadataState()) {
+                            is VaultMetadataLoadResult.Valid -> loaded.metadata
+                            is VaultMetadataLoadResult.Unreadable -> {
+                                return@withLock VaultOutcome.Failure(VaultError.STORAGE)
+                            }
+                            VaultMetadataLoadResult.Missing,
+                            is VaultMetadataLoadResult.Incomplete,
+                            -> return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
+                        }
                     val dek = try {
                         VaultCrypto.unlock(passphrase, metadata)
                     } catch (error: GeneralSecurityException) {
@@ -165,8 +315,10 @@ class VaultSession @Inject constructor(
                         if (openAndInstall(dek, startEpoch)) {
                             VaultOutcome.Success
                         } else {
-                            VaultOutcome.Failure(VaultError.STORAGE)
+                            VaultOutcome.Failure(VaultError.LOCKED)
                         }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (error: Throwable) {
                         VaultOutcome.Failure(VaultError.STORAGE)
                     } finally {
@@ -197,8 +349,15 @@ class VaultSession @Inject constructor(
                     return@withLock VaultOutcome.Failure(VaultError.WEAK_PASSPHRASE)
                 }
                 val metadata = synchronized(stateLock) { lastMetadata }
-                    ?: runCatching { metadataStore.loadVaultMetadata() }.getOrNull()
-                    ?: return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
+                    ?: when (val loaded = metadataStore.loadVaultMetadataState()) {
+                        is VaultMetadataLoadResult.Valid -> loaded.metadata
+                        is VaultMetadataLoadResult.Unreadable -> {
+                            return@withLock VaultOutcome.Failure(VaultError.STORAGE)
+                        }
+                        VaultMetadataLoadResult.Missing,
+                        is VaultMetadataLoadResult.Incomplete,
+                        -> return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
+                    }
                 val dek = try {
                     VaultCrypto.unlock(currentPassphrase, metadata)
                 } catch (error: GeneralSecurityException) {
@@ -211,6 +370,8 @@ class VaultSession @Inject constructor(
                     metadataStore.saveVaultMetadata(rewrapped)
                     synchronized(stateLock) { lastMetadata = rewrapped }
                     VaultOutcome.Success
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (error: Throwable) {
                     VaultOutcome.Failure(VaultError.STORAGE)
                 } finally {

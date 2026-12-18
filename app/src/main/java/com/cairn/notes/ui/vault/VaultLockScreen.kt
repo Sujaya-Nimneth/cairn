@@ -78,6 +78,7 @@ fun VaultLockScreen(
         VaultError.BIOMETRIC_UNAVAILABLE -> stringResource(R.string.vault_biometric_unavailable)
         VaultError.BIOMETRIC_FAILED -> stringResource(R.string.vault_error_biometric)
         VaultError.STORAGE -> stringResource(R.string.vault_error_storage)
+        VaultError.LOCKED -> null
         null -> null
     }
     val errorText = validationText ?: sessionText
