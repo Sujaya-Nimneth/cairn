@@ -12,8 +12,10 @@ import com.cairn.notes.domain.model.BiometricMetadata
 import com.cairn.notes.domain.model.DarkMode
 import com.cairn.notes.domain.model.ThemePreset
 import com.cairn.notes.domain.model.VaultMetadata
+import com.cairn.notes.domain.model.VaultMetadataLoadResult
 import com.cairn.notes.domain.repository.SettingsRepository
 import com.cairn.notes.domain.repository.VaultMetadataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
@@ -22,6 +24,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -187,6 +190,119 @@ class VaultSessionTest {
         assertFalse(biometric.hasKey(FakeBiometricVaultKey.ALIAS_V2))
     }
 
+    @Test
+    fun `unreadable metadata preserves original wrapper and recovers on retry`() = runTest {
+        val original = VaultCrypto.create(passphrase.copyOf())
+        original.dek.fill(0)
+        val originalSalt = original.metadata.salt.copyOf()
+        val originalWrapped = original.metadata.wrappedDek.copyOf()
+
+        val metadataStore = FakeMetadataStore().apply {
+            vault = original.metadata
+            nextLoadResult = VaultMetadataLoadResult.Unreadable(IOException("transient error"))
+        }
+        val db = FakeDatabaseProvider().apply { filesPresent = true }
+        val session = newSession(metadataStore = metadataStore, db = db)
+
+        session.initialize()
+        assertEquals(
+            LockState.StorageError(VaultStorageError.UNREADABLE_STORAGE),
+            session.state.value,
+        )
+        // Attempting createVault while in StorageError must fail without overwriting metadata.
+        val createAttempt = session.createVault("new passphrase 123".toCharArray())
+        assertTrue(createAttempt is VaultOutcome.Failure && createAttempt.error == VaultError.INVALID_VAULT)
+        assertArrayEquals(originalSalt, metadataStore.vault!!.salt)
+        assertArrayEquals(originalWrapped, metadataStore.vault!!.wrappedDek)
+
+        // Retry succeeds once storage recovers, and original passphrase unlocks.
+        session.retryInitialize()
+        assertEquals(LockState.Locked, session.state.value)
+        assertTrue(session.unlock(passphrase.copyOf()) is VaultOutcome.Success)
+        assertEquals(LockState.Unlocked, session.state.value)
+    }
+
+    @Test
+    fun `incomplete metadata and orphaned database refuse first-run setup`() = runTest {
+        val metadataStore = FakeMetadataStore().apply {
+            nextLoadResult = VaultMetadataLoadResult.Incomplete("missing wrapped key")
+        }
+        val session = newSession(metadataStore = metadataStore)
+        session.initialize()
+        assertEquals(
+            LockState.StorageError(VaultStorageError.CORRUPTED_METADATA),
+            session.state.value,
+        )
+
+        val dbOnlyStore = FakeMetadataStore()
+        val dbOnlyProvider = FakeDatabaseProvider().apply { filesPresent = true }
+        val dbOnlySession = newSession(metadataStore = dbOnlyStore, db = dbOnlyProvider)
+        dbOnlySession.initialize()
+        assertEquals(
+            LockState.StorageError(VaultStorageError.DATABASE_WITHOUT_METADATA),
+            dbOnlySession.state.value,
+        )
+    }
+
+    @Test
+    fun `double createVault submission does not overwrite existing metadata`() = runTest {
+        val metadataStore = FakeMetadataStore()
+        val db = FakeDatabaseProvider()
+        val session = newSession(metadataStore = metadataStore, db = db)
+        session.initialize()
+
+        assertTrue(session.createVault(passphrase.copyOf()) is VaultOutcome.Success)
+        val firstMetadata = metadataStore.vault!!.copy(
+            salt = metadataStore.vault!!.salt.copyOf(),
+            wrappedDek = metadataStore.vault!!.wrappedDek.copyOf(),
+        )
+
+        val second = session.createVault("another long passphrase".toCharArray())
+        assertTrue(second is VaultOutcome.Failure && second.error == VaultError.INVALID_VAULT)
+        assertEquals(firstMetadata, metadataStore.vault)
+    }
+
+    @Test
+    fun `interrupted first setup leaves recoverable vault or clean rollback`() = runTest {
+        // Case A: open fails before DB file exists -> metadata rolled back cleanly to NoVault.
+        val storeA = FakeMetadataStore()
+        val dbA = FakeDatabaseProvider().apply { failNextOpen = IOException("disk full") }
+        val sessionA = newSession(metadataStore = storeA, db = dbA)
+        sessionA.initialize()
+        val failedCreate = sessionA.createVault(passphrase.copyOf())
+        assertTrue(failedCreate is VaultOutcome.Failure && failedCreate.error == VaultError.STORAGE)
+        assertEquals(LockState.NoVault, sessionA.state.value)
+        assertEquals(null, storeA.vault)
+
+        // Case B: process stopped after metadata persisted (before DB opened) -> next startup shows Locked and unlocks.
+        val storeB = FakeMetadataStore()
+        val created = VaultCrypto.create(passphrase.copyOf())
+        created.dek.fill(0)
+        storeB.vault = created.metadata
+        val dbB = FakeDatabaseProvider()
+        val sessionB = newSession(metadataStore = storeB, db = dbB)
+        sessionB.initialize()
+        assertEquals(LockState.Locked, sessionB.state.value)
+        assertTrue(sessionB.unlock(passphrase.copyOf()) is VaultOutcome.Success)
+        assertTrue(dbB.isOpen())
+    }
+
+    @Test
+    fun `cancellation propagates from initialize`() = runTest {
+        val metadataStore = FakeMetadataStore().apply {
+            loadException = CancellationException("cancelled")
+        }
+        val session = newSession(metadataStore = metadataStore)
+        var thrown = false
+        try {
+            session.initialize()
+        } catch (_: CancellationException) {
+            thrown = true
+        }
+        assertTrue(thrown)
+        assertEquals(LockState.Initializing, session.state.value)
+    }
+
     private fun newSession(
         metadataStore: FakeMetadataStore = FakeMetadataStore(),
         settings: FakeSettingsRepository = FakeSettingsRepository(),
@@ -204,11 +320,35 @@ class VaultSessionTest {
     private class FakeMetadataStore : VaultMetadataStore {
         var vault: VaultMetadata? = null
         var biometric: BiometricMetadata? = null
+        var nextLoadResult: VaultMetadataLoadResult? = null
+        var loadException: Throwable? = null
 
-        override suspend fun loadVaultMetadata(): VaultMetadata? = vault
+        override suspend fun loadVaultMetadataState(): VaultMetadataLoadResult {
+            loadException?.let { ex ->
+                loadException = null
+                throw ex
+            }
+            nextLoadResult?.let { result ->
+                nextLoadResult = null
+                return result
+            }
+            return vault?.let { VaultMetadataLoadResult.Valid(it) } ?: VaultMetadataLoadResult.Missing
+        }
+
+        override suspend fun saveVaultMetadataIfAbsent(metadata: VaultMetadata): Boolean {
+            if (vault != null) return false
+            vault = metadata
+            return true
+        }
 
         override suspend fun saveVaultMetadata(metadata: VaultMetadata) {
             vault = metadata
+        }
+
+        override suspend fun clearVaultMetadataIfMatches(metadata: VaultMetadata): Boolean {
+            if (vault != metadata) return false
+            vault = null
+            return true
         }
 
         override suspend fun loadBiometricMetadata(): BiometricMetadata? = biometric
@@ -253,10 +393,21 @@ class VaultSessionTest {
         private var open = false
 
         @Volatile
+        var filesPresent = false
+
+        @Volatile
+        var failNextOpen: Throwable? = null
+
+        @Volatile
         var lastDek: ByteArray? = null
 
         override fun open(dek: ByteArray) {
+            failNextOpen?.let { error ->
+                failNextOpen = null
+                throw error
+            }
             lastDek = dek.copyOf()
+            filesPresent = true
             open = true
         }
 
@@ -266,7 +417,11 @@ class VaultSessionTest {
 
         override fun isOpen(): Boolean = open
 
-        override fun deleteDatabaseFiles() = Unit
+        override fun hasDatabaseFiles(): Boolean = filesPresent
+
+        override fun deleteDatabaseFiles() {
+            filesPresent = false
+        }
 
         override fun deleteCache() = Unit
     }

@@ -17,7 +17,7 @@ object AesGcmCipher {
     const val KEY_BYTES = 32
     const val IV_BYTES = 12
     const val TAG_BITS = 128
-    private const val VERSION: Byte = 1
+    internal const val BLOB_VERSION: Byte = 1
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
 
     fun encrypt(
@@ -40,7 +40,7 @@ object AesGcmCipher {
         val ciphertext = cipher.doFinal(plaintext)
 
         return ByteArray(1 + IV_BYTES + ciphertext.size).also { blob ->
-            blob[0] = VERSION
+            blob[0] = BLOB_VERSION
             iv.copyInto(blob, destinationOffset = 1)
             ciphertext.copyInto(blob, destinationOffset = 1 + IV_BYTES)
         }
@@ -53,7 +53,7 @@ object AesGcmCipher {
     ): ByteArray {
         require(key.size == KEY_BYTES) { "AES-256 requires a 32-byte key" }
         require(blob.size > 1 + IV_BYTES + TAG_BITS / 8) { "Ciphertext blob is truncated" }
-        require(blob[0] == VERSION) { "Unsupported ciphertext version" }
+        require(blob[0] == BLOB_VERSION) { "Unsupported ciphertext version" }
 
         val iv = blob.copyOfRange(1, 1 + IV_BYTES)
         val ciphertext = blob.copyOfRange(1 + IV_BYTES, blob.size)

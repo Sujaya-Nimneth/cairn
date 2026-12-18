@@ -28,6 +28,12 @@
     <string name="vault_show_passphrase">Show passphrase</string>
     <string name="vault_hide_passphrase">Hide passphrase</string>
     <string name="vault_initializing">Opening your encrypted vault…</string>
+    <string name="vault_storage_unreadable_title">Cannot read vault storage</string>
+    <string name="vault_storage_unreadable_message">Cairn could not read your vault preferences. Existing files were left untouched. Retry when storage is available.</string>
+    <string name="vault_storage_corrupted_title">Vault metadata is incomplete</string>
+    <string name="vault_storage_corrupted_message">Your vault metadata is damaged or incomplete. Cairn kept all existing files untouched so your notes are not overwritten.</string>
+    <string name="vault_storage_orphaned_db_title">Encrypted database found</string>
+    <string name="vault_storage_orphaned_db_message">An existing database is present without matching vault metadata. Cairn kept your files untouched to prevent data loss.</string>
 
     <!-- Navigation -->
     <string name="nav_all_notes">All notes</string>

@@ -55,3 +55,10 @@ data class BiometricMetadata(
         return result
     }
 }
+
+sealed interface VaultMetadataLoadResult {
+    data object Missing : VaultMetadataLoadResult
+    data class Valid(val metadata: VaultMetadata) : VaultMetadataLoadResult
+    data class Incomplete(val reason: String) : VaultMetadataLoadResult
+    data class Unreadable(val cause: Throwable) : VaultMetadataLoadResult
+}
