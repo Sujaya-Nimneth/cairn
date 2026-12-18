@@ -1,19 +1,33 @@
 package com.cairn.notes.data.repository
 
+import com.cairn.notes.core.crypto.AesGcmCipher
+import com.cairn.notes.core.crypto.CryptoAad
+import com.cairn.notes.core.crypto.DefaultSecureRandomSource
+import com.cairn.notes.core.crypto.KeyDerivation
+import com.cairn.notes.data.backup.BackupCipher
 import com.cairn.notes.data.backup.BackupCodec
 import com.cairn.notes.data.backup.BackupDocument
+import com.cairn.notes.data.backup.BackupKdf
 import com.cairn.notes.data.backup.BackupLimits
 import com.cairn.notes.data.backup.BackupSizeLimitException
+import com.cairn.notes.data.backup.EncryptedBackupEnvelope
 import com.cairn.notes.data.backup.MarkdownArchive
 import com.cairn.notes.data.local.entity.ChecklistItemEntity
 import com.cairn.notes.data.local.entity.LabelEntity
 import com.cairn.notes.data.local.entity.NoteEntity
 import com.cairn.notes.data.local.entity.NoteWithDetails
+import com.cairn.notes.domain.repository.BackupError
+import com.cairn.notes.domain.repository.BackupImportMode
+import com.cairn.notes.domain.repository.ImportResult
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.UUID
 
 class BackupTransferProcessorTest {
@@ -264,6 +278,86 @@ class BackupTransferProcessorTest {
         assertEquals(1, recovered.inserted)
         assertEquals(oversizedTitle, db.getAllNotes().single().note.title)
     }
+
+    @Test
+    fun `explicit import modes reject mismatched formats invalid json and bad passphrases with zero changes`() =
+        runTest {
+            val db = FakeBackupDatabaseGateway()
+            val processor = BackupTransferProcessor(db)
+            val doc = BackupDocument(
+                notes = listOf(
+                    com.cairn.notes.data.backup.BackupNote(
+                        id = UUID.randomUUID().toString(),
+                        title = "Fixture note",
+                        body = "Content",
+                        type = "TEXT",
+                        tint = 1,
+                        pinned = false,
+                        archived = false,
+                        trashed = false,
+                        createdAt = 100L,
+                        updatedAt = 200L,
+                    ),
+                ),
+                labels = listOf("fixture"),
+            )
+            val passphrase = "strong backup passphrase".toCharArray()
+            val encryptedBytes = BackupCodec.encrypt(doc, passphrase.copyOf())
+                .toByteArray(StandardCharsets.UTF_8)
+            val plaintextBytes = BackupCodec.encodePlaintext(doc)
+                .toByteArray(StandardCharsets.UTF_8)
+            val zipBytes = MarkdownArchive.create(doc)
+
+            // Mismatched formats fail without touching DB.
+            assertEquals(
+                ImportResult.Failure(BackupError.FORMAT_MISMATCH),
+                processor.importBytes(plaintextBytes, BackupImportMode.ENCRYPTED, passphrase.copyOf()),
+            )
+            assertEquals(
+                ImportResult.Failure(BackupError.FORMAT_MISMATCH),
+                processor.importBytes(zipBytes, BackupImportMode.ENCRYPTED, passphrase.copyOf()),
+            )
+            assertEquals(
+                ImportResult.Failure(BackupError.FORMAT_MISMATCH),
+                processor.importBytes(encryptedBytes, BackupImportMode.PLAINTEXT, null),
+            )
+            assertEquals(
+                ImportResult.Failure(BackupError.INVALID_FORMAT),
+                processor.importBytes("{}".toByteArray(StandardCharsets.UTF_8), BackupImportMode.PLAINTEXT, null),
+            )
+            assertEquals(
+                ImportResult.Failure(BackupError.DECRYPTION_FAILED),
+                processor.importBytes(encryptedBytes, BackupImportMode.ENCRYPTED, "wrong pass".toCharArray()),
+            )
+            assertTrue(db.getAllNotes().isEmpty())
+            assertTrue(db.getAllLabels().isEmpty())
+
+            // Genuine v1 encrypted backup restores cleanly under ENCRYPTED mode.
+            val json = Json { prettyPrint = true; encodeDefaults = true }
+            val random = DefaultSecureRandomSource(SecureRandom())
+            val salt = KeyDerivation.randomSalt(random)
+            val key = KeyDerivation.deriveKey(passphrase.copyOf(), salt, KeyDerivation.DEFAULT_ITERATIONS)
+            val blob = AesGcmCipher.encrypt(key, plaintextBytes, CryptoAad.BACKUP, random)
+            key.fill(0)
+            val v1Envelope = EncryptedBackupEnvelope(
+                version = 1,
+                kdf = BackupKdf(
+                    algorithm = KeyDerivation.ALGORITHM,
+                    iterations = KeyDerivation.DEFAULT_ITERATIONS,
+                    salt = Base64.getEncoder().encodeToString(salt),
+                ),
+                cipher = BackupCipher(
+                    algorithm = "AES-256-GCM",
+                    iv = Base64.getEncoder().encodeToString(blob.copyOfRange(1, 1 + AesGcmCipher.IV_BYTES)),
+                ),
+                ciphertext = Base64.getEncoder().encodeToString(blob),
+            )
+            val v1Bytes = json.encodeToString(EncryptedBackupEnvelope.serializer(), v1Envelope)
+                .toByteArray(StandardCharsets.UTF_8)
+            val v1Result = processor.importBytes(v1Bytes, BackupImportMode.ENCRYPTED, passphrase.copyOf())
+            assertTrue(v1Result is ImportResult.Success && v1Result.inserted == 1)
+            assertEquals("Fixture note", db.getAllNotes().single().note.title)
+        }
 
     private class FakeBackupDatabaseGateway : BackupDatabaseGateway {
         private var notes = linkedMapOf<String, NoteEntity>()

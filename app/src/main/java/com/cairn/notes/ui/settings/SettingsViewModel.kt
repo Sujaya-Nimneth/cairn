@@ -58,6 +58,11 @@ class SettingsViewModel @Inject constructor(
         data object PassphraseChangeFailed : Message
     }
 
+    data class PendingOversizedImport(
+        val uri: Uri,
+        val mode: BackupImportMode,
+    )
+
     data class UiState(
         val settings: AppSettings = AppSettings(),
         val biometricSupported: Boolean = false,
@@ -65,6 +70,7 @@ class SettingsViewModel @Inject constructor(
         val working: Boolean = false,
         val message: Message? = null,
         val showWipeDialog: Boolean = false,
+        val pendingOversizedImport: PendingOversizedImport? = null,
     )
 
     private val _state = MutableStateFlow(UiState())
@@ -200,28 +206,69 @@ class SettingsViewModel @Inject constructor(
 
     fun importEncrypted(uri: Uri, passphrase: String, allowOversizedRecovery: Boolean = false) {
         viewModelScope.launch {
-            _state.update { it.copy(working = true, message = null) }
+            _state.update { it.copy(working = true, message = null, pendingOversizedImport = null) }
             val result = backupRepository.importBackup(
                 uri = uri,
                 mode = BackupImportMode.ENCRYPTED,
                 passphrase = passphrase.toCharArray(),
                 allowOversizedRecovery = allowOversizedRecovery,
             )
-            _state.update { it.copy(working = false, message = result.toMessage()) }
+            val oversized = !allowOversizedRecovery &&
+                result is ImportResult.Failure &&
+                result.error == BackupError.SIZE_LIMIT_EXCEEDED
+            _state.update {
+                it.copy(
+                    working = false,
+                    message = result.toMessage(),
+                    pendingOversizedImport = if (oversized) {
+                        PendingOversizedImport(uri, BackupImportMode.ENCRYPTED)
+                    } else {
+                        null
+                    },
+                )
+            }
         }
     }
 
     fun importPlaintext(uri: Uri, allowOversizedRecovery: Boolean = false) {
         viewModelScope.launch {
-            _state.update { it.copy(working = true, message = null) }
+            _state.update { it.copy(working = true, message = null, pendingOversizedImport = null) }
             val result = backupRepository.importBackup(
                 uri = uri,
                 mode = BackupImportMode.PLAINTEXT,
                 passphrase = null,
                 allowOversizedRecovery = allowOversizedRecovery,
             )
-            _state.update { it.copy(working = false, message = result.toMessage()) }
+            val oversized = !allowOversizedRecovery &&
+                result is ImportResult.Failure &&
+                result.error == BackupError.SIZE_LIMIT_EXCEEDED
+            _state.update {
+                it.copy(
+                    working = false,
+                    message = result.toMessage(),
+                    pendingOversizedImport = if (oversized) {
+                        PendingOversizedImport(uri, BackupImportMode.PLAINTEXT)
+                    } else {
+                        null
+                    },
+                )
+            }
         }
+    }
+
+    fun confirmOversizedRecovery(passphrase: String?) {
+        val pending = _state.value.pendingOversizedImport ?: return
+        _state.update { it.copy(pendingOversizedImport = null) }
+        when (pending.mode) {
+            BackupImportMode.ENCRYPTED ->
+                importEncrypted(pending.uri, passphrase.orEmpty(), allowOversizedRecovery = true)
+            BackupImportMode.PLAINTEXT ->
+                importPlaintext(pending.uri, allowOversizedRecovery = true)
+        }
+    }
+
+    fun dismissOversizedRecovery() {
+        _state.update { it.copy(pendingOversizedImport = null) }
     }
 
     fun requestWipe() {

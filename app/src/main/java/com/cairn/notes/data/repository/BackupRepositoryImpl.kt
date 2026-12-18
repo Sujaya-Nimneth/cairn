@@ -3,14 +3,8 @@ package com.cairn.notes.data.repository
 import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
-import com.cairn.notes.data.backup.BackupCodec
-import com.cairn.notes.data.backup.BackupDecryptionException
-import com.cairn.notes.data.backup.BackupFormatException
-import com.cairn.notes.data.backup.BackupFormatMismatchException
 import com.cairn.notes.data.backup.BackupLimits
 import com.cairn.notes.data.backup.BackupSizeLimitException
-import com.cairn.notes.data.backup.BackupVersionException
-import com.cairn.notes.data.backup.MarkdownArchive
 import com.cairn.notes.data.local.DatabaseProvider
 import com.cairn.notes.data.local.entity.ChecklistItemEntity
 import com.cairn.notes.data.local.entity.LabelEntity
@@ -124,42 +118,14 @@ class BackupRepositoryImpl @Inject constructor(
         }
         try {
             val bytes = readBytes(uri, limits.maxEncodedFileBytes)
-            val document = when (mode) {
-                BackupImportMode.ENCRYPTED -> {
-                    if (isZip(bytes)) {
-                        throw BackupFormatMismatchException("Expected encrypted backup, found ZIP archive")
-                    }
-                    if (passphrase == null || passphrase.isEmpty()) {
-                        return@withContext ImportResult.Failure(BackupError.DECRYPTION_FAILED)
-                    }
-                    val text = bytes.toString(StandardCharsets.UTF_8)
-                    BackupCodec.decrypt(text, passphrase, limits)
-                }
-                BackupImportMode.PLAINTEXT -> {
-                    if (isZip(bytes)) {
-                        MarkdownArchive.parse(bytes, limits)
-                    } else {
-                        val text = bytes.toString(StandardCharsets.UTF_8)
-                        if (BackupCodec.looksEncrypted(text)) {
-                            throw BackupFormatMismatchException(
-                                "Selected file is an encrypted backup",
-                            )
-                        }
-                        BackupCodec.decodePlaintext(text, limits)
-                    }
-                }
-            }
-            processor.importDocument(document, limits)
-        } catch (error: BackupDecryptionException) {
-            ImportResult.Failure(BackupError.DECRYPTION_FAILED)
-        } catch (error: BackupVersionException) {
-            ImportResult.Failure(BackupError.UNSUPPORTED_VERSION)
+            processor.importBytes(
+                bytes = bytes,
+                mode = mode,
+                passphrase = passphrase,
+                limits = limits,
+            )
         } catch (error: BackupSizeLimitException) {
             ImportResult.Failure(BackupError.SIZE_LIMIT_EXCEEDED)
-        } catch (error: BackupFormatMismatchException) {
-            ImportResult.Failure(BackupError.FORMAT_MISMATCH)
-        } catch (error: BackupFormatException) {
-            ImportResult.Failure(BackupError.INVALID_FORMAT)
         } catch (error: IOException) {
             ImportResult.Failure(BackupError.IO)
         } catch (error: CancellationException) {
@@ -201,9 +167,4 @@ class BackupRepositoryImpl @Inject constructor(
             return output.toByteArray()
         }
     }
-
-    private fun isZip(bytes: ByteArray): Boolean =
-        bytes.size >= 4 &&
-            bytes[0] == 0x50.toByte() &&
-            bytes[1] == 0x4B.toByte()
 }

@@ -204,4 +204,45 @@ class BackupCodecTest {
             BackupCodec.decrypt(encoded, passphrase.copyOf(), customLimits)
         }
     }
+
+    @Test
+    fun `empty objects unrelated json and missing required fields are rejected`() {
+        listOf(
+            "{}",
+            "[]",
+            """{"unrelated": true}""",
+            """{"format": "cairn"}""",
+            """{"format": "cairn", "version": 1}""",
+            """{"format": "cairn", "version": "1", "notes": []}""",
+            """{"format": "cairn", "version": 1, "notes": "bad"}""",
+            """{"format": "cairn", "version": 1, "notes": [], "labels": [123]}""",
+        ).forEach { payload ->
+            assertThrows(BackupFormatException::class.java) {
+                BackupCodec.decodePlaintext(payload)
+            }
+        }
+        assertThrows(BackupVersionException::class.java) {
+            BackupCodec.decodePlaintext("""{"format": "cairn", "version": 2, "notes": []}""")
+        }
+        assertThrows(BackupVersionException::class.java) {
+            BackupCodec.decodePlaintext("""{"format": "cairn", "version": 0, "notes": []}""")
+        }
+    }
+
+    @Test
+    fun `encrypted decode rejects plaintext format empty passphrase and unsupported versions`() {
+        val plain = BackupCodec.encodePlaintext(document)
+        assertThrows(BackupFormatMismatchException::class.java) {
+            BackupCodec.decrypt(plain, passphrase.copyOf())
+        }
+        val encrypted = BackupCodec.encrypt(document, passphrase.copyOf())
+        assertThrows(BackupDecryptionException::class.java) {
+            BackupCodec.decrypt(encrypted, CharArray(0))
+        }
+        val parsed = json.decodeFromString(EncryptedBackupEnvelope.serializer(), encrypted)
+        val v99 = json.encodeToString(EncryptedBackupEnvelope.serializer(), parsed.copy(version = 99))
+        assertThrows(BackupVersionException::class.java) {
+            BackupCodec.decrypt(v99, passphrase.copyOf())
+        }
+    }
 }
