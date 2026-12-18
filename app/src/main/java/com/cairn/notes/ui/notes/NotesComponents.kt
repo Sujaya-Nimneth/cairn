@@ -27,6 +27,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Label
+import androidx.compose.material.icons.automirrored.outlined.Notes
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Check
@@ -38,10 +40,8 @@ import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Menu
-import androidx.compose.material.icons.outlined.Notes
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
@@ -60,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -440,8 +441,11 @@ fun NoteCard(
             when (note.type) {
                 NoteType.TEXT -> {
                     if (note.body.isNotBlank()) {
+                        val preview = remember(note.id, note.updatedAt, note.body) {
+                            note.preview
+                        }
                         Text(
-                            text = note.preview,
+                            text = preview,
                             style = typography.supporting,
                             color = colors.textSecondary,
                             maxLines = if (compact) 3 else 8,
@@ -458,7 +462,7 @@ fun NoteCard(
                     horizontalArrangement = Arrangement.spacedBy(spacing.space1),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Label,
+                        imageVector = Icons.AutoMirrored.Outlined.Label,
                         contentDescription = null,
                         tint = colors.iconSecondary,
                         modifier = Modifier.size(sizing.iconSm),
@@ -543,8 +547,9 @@ private fun ChecklistPreview(note: Note, compact: Boolean) {
             }
         }
         if (items.size > visible.size) {
+            val remaining = items.size - visible.size
             Text(
-                text = stringResource(R.string.notes_more_items, items.size - visible.size),
+                text = pluralStringResource(R.plurals.notes_more_items, remaining, remaining),
                 style = typography.supporting,
                 color = colors.textSecondary,
             )
@@ -640,7 +645,7 @@ fun NotesEmptyState(
     val title: String
     val message: String
     val icon = when (mode) {
-        NoteMode.NOTES -> Icons.Outlined.Notes
+        NoteMode.NOTES -> Icons.AutoMirrored.Outlined.Notes
         NoteMode.ARCHIVE -> Icons.Outlined.Archive
         NoteMode.TRASH -> Icons.Outlined.Delete
     }

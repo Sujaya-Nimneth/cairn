@@ -142,16 +142,14 @@ class BackupRepositoryImpl @Inject constructor(
     }
 
     private fun writeBytes(uri: Uri, bytes: ByteArray) {
-        (context.contentResolver.openOutputStream(uri, "wt")
-            ?: throw IOException("Unable to open output stream")).use { output ->
+        context.contentResolver.openOutputStream(uri, "wt")?.use { output ->
             output.write(bytes)
             output.flush()
-        }
+        } ?: throw IOException("Unable to open output stream")
     }
 
     private fun readBytes(uri: Uri, maxBytes: Int): ByteArray {
-        (context.contentResolver.openInputStream(uri)
-            ?: throw IOException("Unable to open input stream")).use { stream ->
+        return context.contentResolver.openInputStream(uri)?.use { stream ->
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(16 * 1024)
             var total = 0
@@ -164,7 +162,7 @@ class BackupRepositoryImpl @Inject constructor(
                 }
                 output.write(buffer, 0, read)
             }
-            return output.toByteArray()
-        }
+            output.toByteArray()
+        } ?: throw IOException("Unable to open input stream")
     }
 }

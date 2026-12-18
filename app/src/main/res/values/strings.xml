@@ -24,7 +24,6 @@
     <string name="vault_error_too_short">Use at least 8 characters.</string>
     <string name="vault_error_mismatch">Passphrases do not match.</string>
     <string name="vault_biometric_unavailable">Biometric unlock is not available on this device.</string>
-    <string name="vault_biometric_enrolled_hint">Biometric unlock is enabled for this vault.</string>
     <string name="vault_show_passphrase">Show passphrase</string>
     <string name="vault_hide_passphrase">Hide passphrase</string>
     <string name="vault_initializing">Opening your encrypted vault…</string>
@@ -52,7 +51,6 @@
     <string name="nav_lock">Lock vault</string>
     <string name="nav_manage_labels">Manage labels</string>
     <string name="nav_open_menu">Open navigation</string>
-    <string name="nav_close_menu">Close navigation</string>
 
     <!-- Notes -->
     <string name="notes_search_hint">Search notes</string>
@@ -87,7 +85,10 @@
     <string name="notes_interrupted_save_message">The vault locked before a pending note edit could finish saving. Review your recent note to confirm its contents.</string>
     <string name="notes_pinned_badge">Pinned</string>
     <string name="notes_checklist_progress">%1$d of %2$d</string>
-    <string name="notes_more_items">+%1$d more</string>
+    <plurals name="notes_more_items">
+        <item quantity="one">+%1$d more</item>
+        <item quantity="other">+%1$d more</item>
+    </plurals>
     <string name="tint_default">Default</string>
     <string name="tint_blue">Blue</string>
     <string name="tint_green">Green</string>
@@ -124,6 +125,8 @@
     <string name="editor_delete_message">You can restore this note from Trash.</string>
     <string name="editor_remove_item">Remove item</string>
     <string name="editor_drag_item">Drag to reorder</string>
+    <string name="editor_move_item_up">Move item up</string>
+    <string name="editor_move_item_down">Move item down</string>
     <string name="editor_label_duplicate">That label already exists.</string>
     <string name="editor_label_invalid">Enter a label name.</string>
     <string name="editor_save_failed">Could not save this note.</string>
@@ -140,10 +143,8 @@
     <string name="labels_create_action">Create label</string>
     <string name="labels_rename_title">Rename label</string>
     <string name="labels_delete_title">Delete label?</string>
-    <string name="labels_delete_message">Notes stay in your vault; only the label is removed.</string>
     <string name="labels_delete_message_named">Notes stay in your vault; only “%1$s” is removed.</string>
     <string name="labels_duplicate">That label already exists.</string>
-    <string name="labels_invalid">Enter a label name.</string>
     <string name="labels_create_error">That label already exists or the name is invalid.</string>
     <string name="labels_rename_action">Rename</string>
     <string name="labels_delete_action">Delete</string>
@@ -199,15 +200,16 @@
     <string name="settings_backup_passphrase_title">Backup passphrase</string>
     <string name="settings_backup_passphrase_supporting">Use at least 8 characters. This is separate from your vault passphrase.</string>
     <string name="settings_import_passphrase_title">Decrypt backup</string>
-    <string name="settings_export_working">Exporting…</string>
-    <string name="settings_import_working">Importing…</string>
     <string name="settings_export_action">Export backup</string>
     <string name="settings_import_action">Import backup</string>
     <string name="settings_export_success">Backup exported.</string>
     <string name="settings_export_too_large">Backup exceeds the maximum supported export size.</string>
     <string name="settings_export_failed">Export failed.</string>
-    <string name="settings_import_success">Imported %1$d notes and %2$d labels.</string>
-    <string name="settings_import_summary">Imported %1$d added, %2$d updated, %3$d skipped, and %4$d labels.</string>
+    <string name="settings_import_summary">Import complete: added %1$d, updated %2$d, skipped %3$d (%4$s).</string>
+    <plurals name="settings_import_labels">
+        <item quantity="one">%1$d label</item>
+        <item quantity="other">%1$d labels</item>
+    </plurals>
     <string name="settings_import_failed">Import failed.</string>
     <string name="settings_import_decrypt_failed">Could not decrypt this backup.</string>
     <string name="settings_import_format_mismatch">The selected file does not match this import mode.</string>
@@ -230,7 +232,6 @@
     <string name="settings_wipe_message">This permanently deletes every note, label, and setting. There is no undo and no recovery.</string>
     <string name="settings_wipe_confirm_hint">Type WIPE to confirm</string>
     <string name="settings_wipe_action">Wipe everything</string>
-    <string name="settings_wipe_failed">Wipe failed. Try again.</string>
     <string name="settings_about">About</string>
     <string name="settings_about_text">Cairn has no network permission, no analytics, and no crash reporting. Your notes never leave this device unless you export them.</string>
     <string name="settings_status_encrypted">Local only · Encrypted</string>
@@ -238,15 +239,8 @@
 
     <!-- Common -->
     <string name="common_cancel">Cancel</string>
-    <string name="common_delete">Delete</string>
-    <string name="common_restore">Restore</string>
-    <string name="common_save">Save</string>
-    <string name="common_done">Done</string>
     <string name="common_back">Back</string>
     <string name="common_ok">OK</string>
-    <string name="common_continue">Continue</string>
     <string name="common_working">Working…</string>
-    <string name="common_close">Close</string>
     <string name="common_retry">Retry</string>
-    <string name="common_confirm">Confirm</string>
 </resources>

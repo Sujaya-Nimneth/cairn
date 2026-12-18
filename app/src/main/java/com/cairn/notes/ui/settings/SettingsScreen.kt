@@ -61,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -1055,7 +1056,7 @@ private fun SettingsViewModel.Message.text(): String = when (this) {
         inserted,
         updated,
         skipped,
-        labels,
+        pluralStringResource(R.plurals.settings_import_labels, labels, labels),
     )
     SettingsViewModel.Message.DecryptFailed -> stringResource(R.string.settings_import_decrypt_failed)
     SettingsViewModel.Message.FormatMismatch -> stringResource(R.string.settings_import_format_mismatch)

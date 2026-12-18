@@ -45,4 +45,20 @@ class NoteOrderingTest {
         assertEquals(listOf("c", "a", "b"), ordered.map { it.id })
         assertTrue(ordered.all { it.sortOrder in 0..2 })
     }
+
+    @Test
+    fun `insertUnchecked places new item ahead of completed items`() {
+        val items = listOf(
+            item("open-1", checked = false),
+            item("done-1", checked = true),
+            item("done-2", checked = true),
+        )
+        val updated = NoteOrdering.insertUnchecked(items, item("open-2", checked = false))
+        assertEquals(listOf("open-1", "open-2", "done-1", "done-2"), updated.map { it.id })
+        assertEquals(listOf(0, 1, 2, 3), updated.map { it.sortOrder })
+
+        val noCompleted = listOf(item("a"), item("b"))
+        val appended = NoteOrdering.insertUnchecked(noCompleted, item("c"))
+        assertEquals(listOf("a", "b", "c"), appended.map { it.id })
+    }
 }
