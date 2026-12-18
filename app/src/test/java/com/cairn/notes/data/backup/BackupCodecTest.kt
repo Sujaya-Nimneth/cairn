@@ -181,4 +181,27 @@ class BackupCodecTest {
             BackupCodec.encrypt(document, "short".toCharArray())
         }
     }
+
+    @Test
+    fun `oversized encoded files and field lengths are rejected without truncation`() {
+        val oversizedTitle = document.copy(
+            notes = listOf(
+                document.notes.first().copy(
+                    title = "t".repeat(BackupLimits.STANDARD.maxTitleChars + 1),
+                ),
+            ),
+        )
+        assertThrows(BackupSizeLimitException::class.java) {
+            BackupCodec.encodePlaintext(oversizedTitle)
+        }
+        assertThrows(BackupSizeLimitException::class.java) {
+            BackupCodec.encrypt(oversizedTitle, passphrase.copyOf())
+        }
+
+        val customLimits = BackupLimits.STANDARD.copy(maxEncodedFileBytes = 64)
+        val encoded = BackupCodec.encrypt(document, passphrase.copyOf())
+        assertThrows(BackupSizeLimitException::class.java) {
+            BackupCodec.decrypt(encoded, passphrase.copyOf(), customLimits)
+        }
+    }
 }

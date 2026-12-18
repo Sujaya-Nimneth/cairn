@@ -11,7 +11,9 @@ import com.cairn.notes.domain.model.AutoLockInterval
 import com.cairn.notes.domain.model.DarkMode
 import com.cairn.notes.domain.model.ThemePreset
 import com.cairn.notes.domain.repository.BackupError
+import com.cairn.notes.domain.repository.BackupImportMode
 import com.cairn.notes.domain.repository.BackupRepository
+import com.cairn.notes.domain.repository.ExportResult
 import com.cairn.notes.domain.repository.ImportResult
 import com.cairn.notes.domain.repository.SettingsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -33,11 +35,19 @@ class SettingsViewModel @Inject constructor(
 
     sealed interface Message {
         data object ExportSuccess : Message
+        data object ExportTooLarge : Message
         data object ExportFailed : Message
-        data class ImportSuccess(val notes: Int, val labels: Int) : Message
+        data class ImportSuccess(
+            val inserted: Int,
+            val updated: Int,
+            val skipped: Int,
+            val labels: Int,
+        ) : Message
         data object DecryptFailed : Message
+        data object FormatMismatch : Message
         data object InvalidBackup : Message
         data object UnsupportedVersion : Message
+        data object ImportTooLarge : Message
         data object ImportIo : Message
         data object ImportFailed : Message
         data object FilePickerUnavailable : Message
@@ -168,16 +178,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             _state.update { it.copy(working = true, message = null) }
             val result = backupRepository.exportEncrypted(uri, passphrase.toCharArray())
-            _state.update {
-                it.copy(
-                    working = false,
-                    message = if (result.isSuccess) {
-                        Message.ExportSuccess
-                    } else {
-                        Message.ExportFailed
-                    },
-                )
-            }
+            _state.update { it.copy(working = false, message = result.toMessage()) }
         }
     }
 
@@ -185,16 +186,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             _state.update { it.copy(working = true, message = null) }
             val result = backupRepository.exportJson(uri)
-            _state.update {
-                it.copy(
-                    working = false,
-                    message = if (result.isSuccess) {
-                        Message.ExportSuccess
-                    } else {
-                        Message.ExportFailed
-                    },
-                )
-            }
+            _state.update { it.copy(working = false, message = result.toMessage()) }
         }
     }
 
@@ -202,31 +194,32 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             _state.update { it.copy(working = true, message = null) }
             val result = backupRepository.exportMarkdownZip(uri)
-            _state.update {
-                it.copy(
-                    working = false,
-                    message = if (result.isSuccess) {
-                        Message.ExportSuccess
-                    } else {
-                        Message.ExportFailed
-                    },
-                )
-            }
-        }
-    }
-
-    fun importEncrypted(uri: Uri, passphrase: String) {
-        viewModelScope.launch {
-            _state.update { it.copy(working = true, message = null) }
-            val result = backupRepository.importBackup(uri, passphrase.toCharArray())
             _state.update { it.copy(working = false, message = result.toMessage()) }
         }
     }
 
-    fun importPlaintext(uri: Uri) {
+    fun importEncrypted(uri: Uri, passphrase: String, allowOversizedRecovery: Boolean = false) {
         viewModelScope.launch {
             _state.update { it.copy(working = true, message = null) }
-            val result = backupRepository.importBackup(uri, passphrase = null)
+            val result = backupRepository.importBackup(
+                uri = uri,
+                mode = BackupImportMode.ENCRYPTED,
+                passphrase = passphrase.toCharArray(),
+                allowOversizedRecovery = allowOversizedRecovery,
+            )
+            _state.update { it.copy(working = false, message = result.toMessage()) }
+        }
+    }
+
+    fun importPlaintext(uri: Uri, allowOversizedRecovery: Boolean = false) {
+        viewModelScope.launch {
+            _state.update { it.copy(working = true, message = null) }
+            val result = backupRepository.importBackup(
+                uri = uri,
+                mode = BackupImportMode.PLAINTEXT,
+                passphrase = null,
+                allowOversizedRecovery = allowOversizedRecovery,
+            )
             _state.update { it.copy(working = false, message = result.toMessage()) }
         }
     }
@@ -249,12 +242,22 @@ class SettingsViewModel @Inject constructor(
         _state.update { it.copy(message = null) }
     }
 
+    private fun ExportResult.toMessage(): Message = when (this) {
+        ExportResult.Success -> Message.ExportSuccess
+        is ExportResult.Failure -> when (error) {
+            BackupError.SIZE_LIMIT_EXCEEDED -> Message.ExportTooLarge
+            else -> Message.ExportFailed
+        }
+    }
+
     private fun ImportResult.toMessage(): Message = when (this) {
-        is ImportResult.Success -> Message.ImportSuccess(notes, labels)
+        is ImportResult.Success -> Message.ImportSuccess(inserted, updated, skipped, labels)
         is ImportResult.Failure -> when (error) {
             BackupError.DECRYPTION_FAILED -> Message.DecryptFailed
+            BackupError.FORMAT_MISMATCH -> Message.FormatMismatch
             BackupError.INVALID_FORMAT -> Message.InvalidBackup
             BackupError.UNSUPPORTED_VERSION -> Message.UnsupportedVersion
+            BackupError.SIZE_LIMIT_EXCEEDED -> Message.ImportTooLarge
             BackupError.IO -> Message.ImportIo
             BackupError.UNREADABLE -> Message.ImportFailed
         }

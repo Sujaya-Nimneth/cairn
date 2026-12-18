@@ -17,37 +17,87 @@ object MarkdownArchive {
 
     private const val MANIFEST = "manifest.json"
     private const val LABELS = "labels.txt"
-    private const val MAX_TOTAL_BYTES = 50 * 1024 * 1024
-    private const val MAX_ENTRY_BYTES = 8 * 1024 * 1024
-    const val MAX_ENTRIES = 10_000
+    val MAX_ENTRIES: Int = BackupLimits.STANDARD.maxArchiveEntries
     private val CHECKLIST_LINE = Regex("^\\s*[-*] \\[([ xX])]\\s+(.*)$")
 
-    fun create(document: BackupDocument): ByteArray {
+    fun create(
+        document: BackupDocument,
+        limits: BackupLimits = BackupLimits.STANDARD,
+    ): ByteArray {
+        BackupValidator.validateDocument(document, limits)
+        val manifestJson = BackupCodec.encodePlaintext(document, limits)
+        val manifestBytes = manifestJson.toByteArray(StandardCharsets.UTF_8)
+        if (manifestBytes.size > limits.maxArchiveManifestBytes) {
+            throw BackupSizeLimitException("Backup manifest exceeds maximum supported size")
+        }
+
         val labels = (document.labels + document.notes.flatMap { it.labels })
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
-        val output = ByteArrayOutputStream()
-        ZipOutputStream(output).use { zip ->
-            zip.writeEntry(MANIFEST, BackupCodec.encodePlaintext(document))
-            zip.writeEntry(LABELS, labels.joinToString("\n"))
-            document.notes.forEachIndexed { index, note ->
-                zip.writeEntry("notes/$index-${fileName(note)}", render(note))
+        val labelsBytes = labels.joinToString("\n").toByteArray(StandardCharsets.UTF_8)
+        if (labelsBytes.size > limits.maxArchiveEntryBytes) {
+            throw BackupSizeLimitException("Labels index exceeds maximum archive entry size")
+        }
+
+        var entryCount = 0
+        var totalDecompressed = 0L
+
+        fun recordEntry(byteLength: Int, isManifest: Boolean = false) {
+            entryCount++
+            if (entryCount > limits.maxArchiveEntries) {
+                throw BackupSizeLimitException("Archive exceeds maximum entry count")
+            }
+            val entryCap = if (isManifest) limits.maxArchiveManifestBytes else limits.maxArchiveEntryBytes
+            if (byteLength > entryCap) {
+                throw BackupSizeLimitException("Archive entry exceeds maximum supported size")
+            }
+            totalDecompressed += byteLength
+            if (totalDecompressed > limits.maxArchiveDecompressedBytes) {
+                throw BackupSizeLimitException("Archive decompressed size exceeds maximum limit")
             }
         }
-        return output.toByteArray()
+
+        val output = ByteArrayOutputStream()
+        ZipOutputStream(output).use { zip ->
+            recordEntry(manifestBytes.size, isManifest = true)
+            zip.writeEntryBytes(MANIFEST, manifestBytes)
+
+            recordEntry(labelsBytes.size)
+            zip.writeEntryBytes(LABELS, labelsBytes)
+
+            document.notes.forEachIndexed { index, note ->
+                val noteBytes = render(note).toByteArray(StandardCharsets.UTF_8)
+                recordEntry(noteBytes.size)
+                zip.writeEntryBytes("notes/$index-${fileName(note)}", noteBytes)
+            }
+        }
+        val zipBytes = output.toByteArray()
+        if (zipBytes.size > limits.maxEncodedFileBytes) {
+            throw BackupSizeLimitException("Compressed archive exceeds maximum supported size")
+        }
+        return zipBytes
     }
 
-    fun parse(bytes: ByteArray): BackupDocument {
-        val entries = linkedMapOf<String, String>()
-        var total = 0
+    fun parse(
+        bytes: ByteArray,
+        limits: BackupLimits = BackupLimits.STANDARD,
+    ): BackupDocument {
+        if (bytes.size > limits.maxEncodedFileBytes) {
+            throw BackupSizeLimitException("Backup file exceeds maximum supported size")
+        }
+
+        var manifestContent: String? = null
+        var labelsContent: String? = null
+        val markdownEntries = linkedMapOf<String, String>()
+        var total = 0L
         var entryCount = 0
         ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
                 entryCount++
-                if (entryCount > MAX_ENTRIES) {
-                    throw BackupFormatException("Archive has too many entries")
+                if (entryCount > limits.maxArchiveEntries) {
+                    throw BackupSizeLimitException("Archive has too many entries")
                 }
                 val name = entry.name
                 if (name.contains("..") ||
@@ -57,26 +107,48 @@ object MarkdownArchive {
                     throw BackupFormatException("Archive contains an unsafe entry path")
                 }
                 if (!entry.isDirectory) {
-                    val content = zip.readLimited(MAX_ENTRY_BYTES)
-                    total += content.size
-                    if (total > MAX_TOTAL_BYTES) {
-                        throw BackupFormatException("Archive is too large")
+                    val entryLimit = if (name == MANIFEST) {
+                        limits.maxArchiveManifestBytes
+                    } else {
+                        limits.maxArchiveEntryBytes
                     }
-                    entries[name] = content.toString(StandardCharsets.UTF_8)
+                    val remainingTotal = (limits.maxArchiveDecompressedBytes - total)
+                        .coerceAtMost(entryLimit.toLong())
+                        .toInt()
+                    val retainContent = name == MANIFEST ||
+                        (manifestContent == null && (name == LABELS || (name.startsWith("notes/") && name.endsWith(".md", ignoreCase = true))))
+                    val content = zip.readLimited(entryLimit, remainingTotal, retainContent)
+                    total += content.byteCount
+                    if (total > limits.maxArchiveDecompressedBytes) {
+                        throw BackupSizeLimitException("Archive is too large")
+                    }
+                    if (name == MANIFEST) {
+                        manifestContent = content.bytes!!.toString(StandardCharsets.UTF_8)
+                        markdownEntries.clear()
+                        labelsContent = null
+                    } else if (manifestContent == null) {
+                        if (name == LABELS) {
+                            labelsContent = content.bytes!!.toString(StandardCharsets.UTF_8)
+                        } else if (name.startsWith("notes/") && name.endsWith(".md", ignoreCase = true)) {
+                            markdownEntries[name] = content.bytes!!.toString(StandardCharsets.UTF_8)
+                        }
+                    }
                 }
                 zip.closeEntry()
                 entry = zip.nextEntry
             }
         }
 
-        entries[MANIFEST]?.let { manifest ->
-            return BackupCodec.decodePlaintext(manifest)
+        if (entryCount == 0) {
+            throw BackupFormatException("Not a valid Cairn archive")
         }
 
-        val notes = entries
-            .filterKeys { it.startsWith("notes/") && it.endsWith(".md", ignoreCase = true) }
-            .map { (path, content) -> parseMarkdown(path, content) }
-        val labels = entries[LABELS]
+        manifestContent?.let { manifest ->
+            return BackupCodec.decodePlaintext(manifest, limits)
+        }
+
+        val notes = markdownEntries.map { (path, content) -> parseMarkdown(path, content) }
+        val labels = labelsContent
             ?.lineSequence()
             ?.map { it.trim() }
             ?.filter { it.isNotEmpty() }
@@ -87,7 +159,9 @@ object MarkdownArchive {
         if (notes.isEmpty() && labels.isEmpty()) {
             throw BackupFormatException("Archive contains no Cairn notes")
         }
-        return BackupDocument(notes = notes, labels = labels)
+        return BackupDocument(notes = notes, labels = labels).also {
+            BackupValidator.validateDocument(it, limits)
+        }
     }
 
     private fun render(note: BackupNote): String {
@@ -195,23 +269,34 @@ object MarkdownArchive {
         return "${note.id.take(8)}-$slug.md"
     }
 
-    private fun ZipOutputStream.writeEntry(name: String, content: String) {
+    private fun ZipOutputStream.writeEntryBytes(name: String, content: ByteArray) {
         putNextEntry(ZipEntry(name))
-        write(content.toByteArray(StandardCharsets.UTF_8))
+        write(content)
         closeEntry()
     }
 
-    private fun InputStream.readLimited(maxBytes: Int): ByteArray {
-        val output = ByteArrayOutputStream()
+    private data class ReadEntryResult(val byteCount: Int, val bytes: ByteArray?)
+
+    private fun InputStream.readLimited(
+        maxEntryBytes: Int,
+        maxTotalRemaining: Int,
+        retain: Boolean,
+    ): ReadEntryResult {
+        val output = if (retain) ByteArrayOutputStream() else null
         val buffer = ByteArray(8 * 1024)
         var total = 0
         while (true) {
             val read = read(buffer)
             if (read < 0) break
             total += read
-            if (total > maxBytes) throw BackupFormatException("Archive entry is too large")
-            output.write(buffer, 0, read)
+            if (total > maxEntryBytes) {
+                throw BackupSizeLimitException("Archive entry is too large")
+            }
+            if (total > maxTotalRemaining) {
+                throw BackupSizeLimitException("Archive is too large")
+            }
+            output?.write(buffer, 0, read)
         }
-        return output.toByteArray()
+        return ReadEntryResult(byteCount = total, bytes = output?.toByteArray())
     }
 }
