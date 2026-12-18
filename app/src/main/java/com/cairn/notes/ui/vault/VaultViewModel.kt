@@ -41,11 +41,28 @@ class VaultViewModel @Inject constructor(
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
+    private var lastLockState: LockState? = null
+
     init {
         viewModelScope.launch {
             session.state.collect { lock ->
-                _state.update {
-                    it.copy(
+                val returningToAuth = (lock == LockState.Locked || lock == LockState.NoVault) &&
+                    lastLockState != lock
+                lastLockState = lock
+                _state.update { current ->
+                    val base = if (returningToAuth) {
+                        current.copy(
+                            passphrase = "",
+                            confirmation = "",
+                            showPassphrase = false,
+                            loading = false,
+                            error = null,
+                            validationError = null,
+                        )
+                    } else {
+                        current
+                    }
+                    base.copy(
                         isCreating = lock == LockState.NoVault,
                         biometricEnrolled = session.biometricEnrolled(),
                         biometricSupported = session.biometricSupported(),
@@ -98,12 +115,25 @@ class VaultViewModel @Inject constructor(
                         loading = false,
                         passphrase = "",
                         confirmation = "",
+                        showPassphrase = false,
                         error = null,
+                        validationError = null,
                     )
-                    is VaultOutcome.Failure -> it.copy(
-                        loading = false,
-                        error = outcome.error,
-                    )
+                    is VaultOutcome.Failure -> if (outcome.error == VaultError.LOCKED) {
+                        it.copy(
+                            loading = false,
+                            passphrase = "",
+                            confirmation = "",
+                            showPassphrase = false,
+                            error = null,
+                            validationError = null,
+                        )
+                    } else {
+                        it.copy(
+                            loading = false,
+                            error = outcome.error,
+                        )
+                    }
                 }
             }
         }
@@ -132,8 +162,26 @@ class VaultViewModel @Inject constructor(
             val outcome = session.unlockWithBiometric(cipher)
             _state.update {
                 when (outcome) {
-                    VaultOutcome.Success -> it.copy(loading = false, error = null)
-                    is VaultOutcome.Failure -> it.copy(loading = false, error = outcome.error)
+                    VaultOutcome.Success -> it.copy(
+                        loading = false,
+                        passphrase = "",
+                        confirmation = "",
+                        showPassphrase = false,
+                        error = null,
+                        validationError = null,
+                    )
+                    is VaultOutcome.Failure -> if (outcome.error == VaultError.LOCKED) {
+                        it.copy(
+                            loading = false,
+                            passphrase = "",
+                            confirmation = "",
+                            showPassphrase = false,
+                            error = null,
+                            validationError = null,
+                        )
+                    } else {
+                        it.copy(loading = false, error = outcome.error)
+                    }
                 }
             }
         }
