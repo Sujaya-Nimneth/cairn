@@ -63,38 +63,45 @@ com.cairn.notes
 │   │   ├── VaultKeyStore.kt       in-memory DEK holder with zeroization
 │   │   └── BiometricVaultKey.kt   Android Keystore auth-per-use wrapper
 │   └── session
-│       ├── VaultSession.kt        state machine + DB open/close + timer
+│       ├── VaultSession.kt        state machine + DB open/close + wipe + timer
 │       ├── AutoLockPolicy.kt      pure should-lock decision
-│       ├── LockState.kt           Initializing | NoVault | Locked | Unlocked
+│       ├── LockState.kt           Initializing | NoVault | Locked | Unlocked | Wiping | WipeIncomplete | StorageError
+│       ├── VaultSaveCoordinator.kt bounded lock-time flush + save notice coordination
+│       ├── WipeMarkerStore.kt     durable wipe-in-progress marker contract
 │       └── AppLockObserver.kt     ProcessLifecycleOwner + screen-off receiver
 ├── domain
 │   ├── model                      Note, ChecklistItem, Label, NoteType, NoteTint,
-│   │                              NoteFilter, ThemePreset, DarkMode, AutoLockInterval
+│   │                              NoteFilter, ThemePreset, DarkMode, AutoLockInterval,
+│   │                              VaultMetadata, VaultMetadataLoadResult
 │   ├── repository                 NotesRepository, LabelsRepository,
-│   │                              SettingsRepository, BackupRepository
-│   └── policy                     NoteOrdering, SearchQuery, VaultMetadata
+│   │                              SettingsRepository, BackupRepository, VaultMetadataStore
+│   └── policy                     NoteOrdering, MarkdownPreview, SearchQuery, VaultMetadata
 ├── data
 │   ├── local
 │   │   ├── CairnDatabase.kt
-│   │   ├── DatabaseProvider.kt    lazily opens SQLCipher after unlock
+│   │   ├── DatabaseProvider.kt    lazily opens SQLCipher after unlock; owns passphrase copy
 │   │   ├── entity                 NoteEntity, ChecklistItemEntity, LabelEntity,
 │   │   │                          NoteLabelCrossRef, NoteWithDetails
 │   │   └── dao                    NoteDao, LabelDao
 │   ├── preferences
-│   │   └── SettingsDataStore.kt   UI prefs + wrapped vault key material
+│   │   ├── SettingsDataStore.kt   UI prefs + conditional wrapped vault key storage
+│   │   └── FileWipeMarkerStore.kt noBackupFilesDir marker with fd.sync()
 │   ├── backup
-│   │   ├── BackupModels.kt        versioned JSON schema
-│   │   ├── BackupCodec.kt         encrypt/decrypt .enc.json envelopes
-│   │   ├── MarkdownArchive.kt     zip with manifest.json + notes/*.md
-│   │   └── BackupRepositoryImpl.kt SAF read/write
+│   │   ├── BackupModels.kt        versioned JSON & envelope schemas
+│   │   ├── BackupLimits.kt        shared STANDARD / LEGACY_RECOVERY bounds + validator
+│   │   ├── BackupCodec.kt         strict JSON validation + v2/v1 .enc.json codec
+│   │   └── MarkdownArchive.kt     bounded zip with manifest.json + notes/*.md
 │   └── repository
+│       ├── BackupRepositoryImpl.kt    SAF preflight read/write + passphrase zeroing
+│       ├── BackupTransferProcessor.kt single-transaction snapshot export & rollback import
+│       ├── FlowErrors.kt              expected closed-DB Flow collapsing on lock
 │       ├── NotesRepositoryImpl.kt
 │       ├── LabelsRepositoryImpl.kt
 │       └── SettingsRepositoryImpl.kt
 ├── di
 │   ├── AppModule.kt
-│   ├── CryptoModule.kt
-│   └── DatabaseModule.kt
+│   ├── RepositoryModule.kt
+│   └── SessionModule.kt
 └── ui
     ├── design/astryx
     │   ├── token
@@ -208,57 +215,69 @@ the passphrase. These are documented in `docs/SECURITY.md`.
 
 - `AndroidManifest.xml` declares **no** `INTERNET` permission. The OS therefore
   denies all sockets regardless of library behavior.
-- No analytics, crash reporting, ad, or remote-config dependencies.
+- No analytics, crash reporting, ad, or remote-config dependencies; enforced against
+  source/merged manifests, packaged APKs, and resolved runtime classpaths by
+  `scripts/verify-privacy.sh --strict`.
 - Fonts are system families; no downloadable fonts.
 - `android:allowBackup="false"`, `android:fullBackupContent="false"`, and
   `dataExtractionRules` disable cloud backup and device transfer.
+- User-selected SAF document providers execute outside Cairn's process and may be
+  cloud-backed; encrypted backup export protects confidentiality across untrusted or
+  synced providers, whereas plaintext exports require explicit pre-picker confirmation.
 
 ### 5.3 Key hierarchy
 
 ```
 passphrase (CharArray, RAM only)
-        │  PBKDF2-HMAC-SHA256, 600_000 iterations
+        │  PBKDF2-HMAC-SHA256, 600_000 iterations (bounded ≤ 5_000_000)
         │  salt = 32 random bytes (stored, non-secret)
         ▼
 KEK (32 bytes, RAM only, zeroized after use)
-        │  AES-256-GCM, AAD = "cairn:vault-key:v1"
+        │  AES-256-GCM, v2 AAD = "cairn:vault-key:v2|<ver>|<kdf>|<iter>|<salt_b64>"
+        │               (v1 compat read AAD = "cairn:vault-key:v1")
         │  wrapped blob = version ‖ IV(12) ‖ ciphertext+tag
         ▼
-wrapped DEK (stored in DataStore, non-secret ciphertext)
+wrapped DEK (stored in DataStore via conditional absent/compare-exchange, non-secret ciphertext)
         │  unwrap on unlock
         ▼
 DEK (32 random bytes, RAM only while unlocked)
-        ├── SQLCipher passphrase (raw bytes → x'hex' pragma key)
-        └── backup export KEK derivation input (never exported)
+        └── SQLCipher passphrase (provider-owned byte[] copy → SupportOpenHelperFactory)
 ```
 
 Why a DEK instead of using the KEK directly as the SQLCipher key: passphrase changes
 only re-wrap the DEK; the database never needs a full rekey. The DEK is generated from
 `SecureRandom` at vault creation, never derived from user input, and never written
-unwrapped.
+unwrapped. `DatabaseProvider` passes a dedicated copy (`dek.copyOf()`) to SQLCipher's
+`SupportOpenHelperFactory(passphrase, null, true)` (where the third boolean enables
+write-ahead logging rather than clearing the buffer) and retains the reference so
+`close()` and failed `open()` calls explicitly zero-fill it.
 
-**Biometric unlock.** A second wrapper for the same DEK:
+**Biometric unlock.** Dual rotating wrappers (`cairn.biometric.v1` and
+`cairn.biometric.v2`) for the same DEK:
 
 ```
-DEK ──AES-256-GCM──▶ Android Keystore key (alias cairn.biometric.v1)
+DEK ──AES-256-GCM──▶ Android Keystore key (aliases cairn.biometric.v1 / v2)
                      auth-per-use, BIOMETRIC_STRONG, invalidated on enrollment
-                     IV + ciphertext stored in DataStore
+                     alias + IV + ciphertext stored in DataStore
 ```
 
 `BiometricPrompt` is constructed with a `CryptoObject` around a decrypt `Cipher`
-initialized with the stored IV. The DEK only exists after `onAuthenticationSucceeded`.
-Disabling biometrics deletes the Keystore alias and the wrapped blob. If the key is
-invalidated (new fingerprint enrolled), the UI falls back to the passphrase and offers
-to re-enable.
+initialized with the stored IV. Enrolling or rotating stages under the inactive alias so
+the live key keeps working until wrapping and persistence succeed. The DEK only exists
+after `onAuthenticationSucceeded`, and any stale biometric callback invalidated by a
+newer lock epoch aborts before installing keys or opening Room. Disabling biometrics
+deletes Keystore aliases and the wrapped blob; wipe clears both `v1` and `v2` aliases.
 
 **In-memory hygiene.** Keys are `ByteArray` in a `VaultKeyStore`; `lock()` and
-`close()` zero-fill them. KDF output and decrypted buffers are zero-filled in
-`finally`. Passphrases are converted from the Compose `String` to `CharArray`
-immediately and zero-filled after derivation; the transient `String` is a documented
+`close()` zero-fill them alongside `DatabaseProvider.activePassphrase`. KDF output and
+decrypted buffers are zero-filled in `finally`. Passphrases are cleared from UI state on
+unlock success and return to auth, converted from the Compose `String` to `CharArray`,
+and zero-filled after derivation; the transient immutable `String` is a documented
 Compose limitation (`docs/SECURITY.md`). No key material is logged, serialized, or
 placed in `SavedStateHandle`.
 
-**Backups.** Encrypted export is a self-describing envelope:
+**Backups.** Encrypted export uses an **independent user-chosen backup passphrase**
+(never the live vault DEK) in a self-describing envelope:
 
 ```json
 {
@@ -270,40 +289,58 @@ placed in `SavedStateHandle`.
 }
 ```
 
-AAD is `"cairn:backup:v1"`. Every export gets a fresh salt and IV. Import validates
-the envelope, derives the key, decrypts, and validates the schema before writing.
-Tampered ciphertext, wrong AAD, or wrong passphrase fail closed with a single
-"could not decrypt" error (no oracle detail).
+Encryption writes v2 metadata-bound AAD
+(`"cairn:backup:v2|$kdfAlgorithm|$iterations|${base64(salt)}|$cipherAlgorithm"`) and
+decrypt retains v1 (`"cairn:backup:v1"`) backwards compatibility with a `5,000,000` KDF
+iteration upper bound. Every export uses a fresh salt and IV and snapshots notes and
+labels inside a single read transaction before requesting SAF writes. Both export and
+import enforce shared `BackupLimits.STANDARD` caps (10,000 notes, 10,002 archive entries,
+32 MiB JSON/manifest, 50 MiB file, 64 MiB decompressed, 4,096-char titles, 256-char
+labels without silent truncation; `BackupLimits.LEGACY_RECOVERY` is available only via
+explicit oversized-recovery opt-in on import). Imports require an explicit
+`BackupImportMode` (`ENCRYPTED` vs `PLAINTEXT`), structurally validate envelopes and
+documents, run inside one rollback-capable transaction using UUID conflict rules, and
+report inserted, updated, skipped, and label counts. Both plaintext JSON and Markdown ZIP
+exports require explicit pre-picker confirmation explaining that archived and trashed
+notes remain readable.
 
 ### 5.4 Lock lifecycle
 
 `VaultSession` is a process singleton:
 
 ```
-Initializing ──metadata?──▶ NoVault (first run)
-     │                         │ create passphrase
-     │                         ▼
-     └──metadata exists──▶ Locked ◀──────────────┐
-                              │ unlock (pass/biometric)
-                              ▼                    │
-                           Unlocked ─── lock() ────┘
-                              │        manual, auto-timer,
-                              │        screen-off, wipe
-                              └── opens Room/SQLCipher; starts timer
+Initializing ──pending wipe marker?──▶ Wiping ──incomplete?──▶ WipeIncomplete
+     │                                                             │ retry
+     ├──metadata missing + no DB──▶ NoVault ◀──────────────────────┘
+     ├──metadata unreadable/corrupt/DB-only──▶ StorageError (retry preserves files)
+     └──valid metadata──▶ Locked ◀──────────────────────┐
+                             │ unlock (pass/biometric)   │
+                             ▼                           │
+                          Unlocked ─── lock() ───────────┘
+                             │        manual, auto-timer, screen-off, wipe
+                             └── opens Room/SQLCipher; coordinates pending saves
 ```
 
-Auto-lock options: immediately on background, 1, 5, 15 minutes. `AutoLockPolicy` is a
-pure function over `(interval, backgroundedAt, now)` and is unit-tested. Foregrounding
-cancels a pending timer. Lock closes the Room database (flushing WAL), zero-fills the
-DEK, and emits `Locked`; the navigation host is removed from composition so no screen
-retains decrypted state. ViewModels are scoped to the unlocked nav graph and are
-cleared on lock.
-
-System-owned surfaces (SAF file pickers and biometric enrollment prompts) would
-otherwise trip the immediate-lock timer. `VaultSession` exposes a reference-counted
-external-flow guard: background locking is paused while such a surface is open, with a
-hard two-minute timeout that locks the vault if the flow never returns. Screen-off
-still locks immediately, regardless of the guard.
+- **Startup & creation safety.** `VaultMetadataLoadResult` distinguishes `Missing`,
+  `Valid`, `Incomplete`, and `Unreadable` storage states and checks
+  `DatabaseProvider.hasDatabaseFiles()` before offering first-run setup. Non-missing
+  error states surface `LockState.StorageError` (`VaultStorageErrorScreen`) with retry
+  so existing vaults are preserved byte-for-byte. Vault creation runs under
+  `transitionMutex` with conditional `saveVaultMetadataIfAbsent` and cleans up its
+  created record if opening the fresh SQLCipher DB fails.
+- **Lock precedence.** `VaultSession` tracks `unlockEpoch`, `openingAttemptActive`, and
+  `isForeground`. Manual lock, screen-off, and immediate background lock advance the
+  epoch immediately so any concurrent passphrase or biometric open aborts before
+  installing the DEK, closes any newly opened Room handle, and zeroizes transient
+  buffers. Background auto-lock honors `AutoLockPolicy` (`IMMEDIATELY`, 1, 5, or 15
+  minutes using `elapsedRealtime()`), with an external-flow grace guard capped at
+  `120,000 ms` (`EXTERNAL_FLOW_TIMEOUT_MS`); screen-off always locks immediately.
+- **Teardown save coordination.** On `lock()`, state flips immediately so decrypted
+  navigation/screens unmount cleanly, while `VaultSaveCoordinator` gives already pending
+  encrypted writes a bounded flush window (`PENDING_FLUSH_TIMEOUT_MS = 1,500 ms`) before
+  closing Room. If a pending write is interrupted or fails before closing, a session flag
+  surfaces a non-sensitive notice after the next unlock without ever storing plaintext
+  drafts outside the encrypted database.
 
 ### 5.5 Screen privacy
 
@@ -314,14 +351,22 @@ capturable.
 
 ### 5.6 Wipe
 
-"Wipe all local data" requires typed confirmation, then:
+Confirmed "Wipe all local data" executes independently of Settings navigation under
+`NonCancellable`:
 
-1. `VaultSession.lock()` closes Room and zeroizes keys.
-2. Delete `cairn.db`, `cairn.db-wal`, `cairn.db-shm`, and journal files.
-3. Clear the DataStore file (prefs + wrapped keys).
-4. Delete Keystore alias `cairn.biometric.v1`.
-5. Delete app `cacheDir` and any SAF temp files.
-6. Reset to `NoVault`.
+1. Persist durable marker `noBackupFilesDir/cairn_wipe_in_progress.marker` (`fd.sync()`),
+   outside the database, DataStore, and cache directories being removed.
+2. Transition to `LockState.Wiping`, advance the unlock epoch, close Room/SQLCipher, and
+   zero-fill memory keys.
+3. Track deletion results across `WipeTarget`:
+   - `PREFERENCES`: clear DataStore and verify the map is empty.
+   - `BIOMETRIC_KEYS`: delete both `cairn.biometric.v1` and `cairn.biometric.v2` aliases.
+   - `DATABASE`: delete `cairn.db`, `-wal`, `-shm`, and `-journal` files (missing targets count clean).
+   - `CACHE`: delete `cacheDir` contents.
+   - `MARKER`: clear the wipe marker only after all cleanup targets succeed.
+4. If interrupted mid-wipe or if any target fails, startup resumes from the durable
+   marker and surfaces `LockState.WipeIncomplete` with retry at `CairnRoot` rather than
+   falsely showing `NoVault`. Only full verified cleanup transitions to `NoVault`.
 
 ## 6. Data model
 
@@ -357,17 +402,27 @@ UI event ──▶ ViewModel ──▶ repository (suspend) ──▶ Room/SQLCi
 ```
 
 - One immutable `UiState` per screen; no mutable state exposed.
-- Editor state is local `MutableStateFlow`, autosaved with a 450 ms debounce; explicit
-  flush on back/dispose. New empty notes are not persisted.
+- Editor state is local `MutableStateFlow`, debounced at 450 ms, tracking
+  `SaveStatus` (`IDLE`, `DIRTY`, `SAVING`, `SAVED`, `FAILED`) by monotonically
+  increasing edit revisions. Unchanged notes skip saving inside `saveMutex` so
+  opening and exiting without edits preserves `updatedAt` and note ordering;
+  archive/trash actions commit independently; and explicit flush on back/teardown is
+  epoch-checked so late jobs cannot write to a subsequent unlock session. New empty
+  notes are not persisted.
 - One-shot effects (snackbars, navigation) use `Channel` → `SharedFlow`.
 - Search input is debounced 200 ms before hitting the DAO.
+- Card previews bound scanned source length (`MarkdownPreview.render`) and cache within
+  note composition (`id`, `updatedAt`, `body`).
 - All Room I/O is on `Dispatchers.IO`; KDF runs on `Dispatchers.Default` (CPU-bound).
 
 ## 8. Navigation
 
-Root switch on `VaultSession.state`:
+Root switch on `VaultSession.state` in `CairnRoot`:
 
 - `Initializing` → splash
+- `Wiping` → status progress screen
+- `WipeIncomplete` → incomplete cleanup retry screen
+- `StorageError` → read/corruption retry screen (never offers setup overwrite)
 - `NoVault` / `Locked` → `VaultLockScreen`
 - `Unlocked` → `NavHost` with `notes/{mode}`, `editor/{noteId}`, `labels`, `settings`
 
@@ -385,31 +440,49 @@ screen with a mode argument and their own empty states.
 | Prefs | DataStore Preferences | No plaintext secrets; only UI prefs + wrapped keys |
 | Crypto | `javax.crypto` + PBKDF2 | Platform-provided, no native crypto dependency |
 | Biometric | `androidx.biometric` | AndroidX, FOSS, Keystore CryptoObject support |
-| Tests | JUnit4 + coroutines-test | JVM-only, no device required |
+| Tests | JUnit4 + coroutines-test + AndroidX Test / Room Testing | 107 JVM unit tests + 6 SQLCipher instrumented tests |
 
 No Google Play Services, Firebase, analytics, crash reporting, image loaders, or
 downloadable fonts.
 
 ## 10. Testing strategy
 
-JVM unit tests (no device):
+JVM unit tests (14 suites, 107 tests):
 
-- KDF determinism, salt uniqueness, iteration floor, wrong-passphrase failure.
-- AES-256-GCM round trip, unique IV per encryption, ciphertext/AAD tamper detection,
+- KDF determinism, salt uniqueness, iteration bounds (`600k..5M`), wrong-passphrase failure.
+- AES-256-GCM round trip, unique IV per encryption, v2/v1 AAD tamper detection,
   truncated blob rejection.
+- Vault session startup failure preservation (`StorageError`, DB-without-metadata guard,
+  conditional metadata write), lock precedence over in-flight/biometric unlocks, wipe
+  target verification & restart resume, and teardown save coordinator.
 - Vault key store zeroization and lock-state clearing.
 - Auto-lock policy boundaries.
-- Backup envelope round trip + tamper + wrong passphrase.
-- Note ordering policy (pinned/others, completed-last checklist).
-- Markdown card preview cleanup (headings, emphasis, links, list markers).
+- Backup codec structural validation, strict `ENCRYPTED` / `PLAINTEXT` mode
+  enforcement, shared limits, Markdown archive round trips up to 10,000 notes, and
+  single-transaction import conflict rules.
+- Editor dirty/saving/saved state machine, timestamp preservation on clean exit, and
+  failed/interrupted save handling.
+- Note ordering policy (pinned/others, completed-last checklist with unchecked
+  insertion above completed items), bounded Markdown preview rendering, and atomic
+  label duplicate handling.
 
-Instrumented tests would cover Room/SQLCipher and biometric prompt behavior; they are
-intentionally not part of the JVM gate because SQLCipher is a native Android library.
+Android instrumentation tests (`app/src/androidTest`, verified on `Pixel_API_35`):
+
+- Encrypted SQLCipher schema `1 -> 2` migration (`CairnDatabase.MIGRATION_1_2` verified
+  against checked-in Room schemas), composite index, foreign-key cascade, WAL reopen.
+- `DatabaseProvider` pooled reads, `activePassphrase` zeroization on close and bad-key
+  open, and reopen.
+- Lossless encrypted JSON, plaintext JSON, and Markdown ZIP round-trips on real
+  SQLCipher, invalid/tampered rollback, unavailable/missing URI failures, and
+  concurrent duplicate label creation/rename atomicity.
 
 ## 11. Build and verification
 
-- Kotlin 2.2, AGP 8.7.3, Gradle 8.11.1, JDK 21 (Android Studio JBR), compileSdk 35,
-  minSdk 26, targetSdk 35.
-- `./gradlew :app:assembleDebug :app:testDebugUnitTest` is the verification gate.
-- `scripts/verify-privacy.sh` fails if `INTERNET` or a known tracking SDK appears in
-  the merged manifest or dependency graph.
+- Kotlin `2.2.0`, AGP `8.10.1`, Gradle `8.11.1`, JDK 21 (Android Studio JBR),
+  `compileSdk 35`, `minSdk 26`, `targetSdk 35`.
+- Primary gate:
+  `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease :app:compileDebugAndroidTestKotlin`
+- Release hardening: AGP `8.10.1` R8 emits zero Kotlin metadata/processing error
+  warnings; `verify-privacy.sh --self-test` and `--strict` check source/merged
+  manifests, packaged APKs (`aapt`), build files, resolved runtime classpaths, and app
+  sources; `.github/workflows/ci.yml` automates all gates on CI.
