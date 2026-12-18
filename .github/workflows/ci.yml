@@ -1,0 +1,68 @@
+name: Android CI
+
+on:
+  push:
+    branches:
+      - main
+      - testing-main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Android SDK 35 components
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+          fi
+
+      - name: Run unit tests, lint, debug/release builds, and androidTest compile
+        run: |
+          set -o pipefail
+          LOG_FILE="$(mktemp)"
+          ./gradlew \
+            :app:testDebugUnitTest \
+            :app:lintDebug \
+            :app:assembleDebug \
+            :app:assembleRelease \
+            :app:compileDebugAndroidTestKotlin 2>&1 | tee "$LOG_FILE"
+          if grep -q 'WARNING: R8: An error occurred' "$LOG_FILE"; then
+            echo "FAIL: R8 emitted unexpected error warnings"
+            rm -f "$LOG_FILE"
+            exit 1
+          fi
+          rm -f "$LOG_FILE"
+
+      - name: Verify offline privacy invariants (self-test and strict)
+        run: |
+          ./scripts/verify-privacy.sh --self-test
+          ./scripts/verify-privacy.sh --strict
+
+      - name: Upload test and lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-reports
+          path: |
+            app/build/reports/
+            app/build/test-results/
+          if-no-files-found: ignore

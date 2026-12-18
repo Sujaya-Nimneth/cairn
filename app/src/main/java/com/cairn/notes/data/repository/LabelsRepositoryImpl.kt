@@ -1,6 +1,8 @@
 package com.cairn.notes.data.repository
 
+import android.database.sqlite.SQLiteConstraintException
 import com.cairn.notes.data.local.DatabaseProvider
+import com.cairn.notes.data.local.dao.LabelDao
 import com.cairn.notes.data.local.entity.LabelEntity
 import com.cairn.notes.data.local.toDomain
 import com.cairn.notes.domain.model.Label
@@ -14,11 +16,16 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class LabelsRepositoryImpl @Inject constructor(
-    private val databaseProvider: DatabaseProvider,
+class LabelsRepositoryImpl internal constructor(
+    private val daoProvider: () -> LabelDao,
 ) : LabelsRepository {
 
-    private val dao get() = databaseProvider.requireDatabase().labelDao()
+    @Inject
+    constructor(
+        databaseProvider: DatabaseProvider,
+    ) : this({ databaseProvider.requireDatabase().labelDao() })
+
+    private val dao get() = daoProvider()
 
     override fun observeLabels(): Flow<List<LabelSummary>> =
         dao.observeLabelCounts()
@@ -34,14 +41,13 @@ class LabelsRepositoryImpl @Inject constructor(
     override suspend fun create(name: String): Label? {
         val clean = name.trim()
         if (clean.isBlank()) return null
-        if (dao.findByName(clean) != null) return null
         val entity = LabelEntity(
             id = UUID.randomUUID().toString(),
             name = clean,
             createdAt = System.currentTimeMillis(),
         )
-        dao.insert(entity)
-        return entity.toDomain()
+        val rowId = dao.insertIgnore(entity)
+        return if (rowId == -1L) null else entity.toDomain()
     }
 
     override suspend fun rename(id: String, name: String): Boolean {
@@ -49,8 +55,12 @@ class LabelsRepositoryImpl @Inject constructor(
         if (clean.isBlank()) return false
         val existing = dao.findByName(clean)
         if (existing != null && existing.id != id) return false
-        dao.rename(id, clean)
-        return true
+        return try {
+            dao.rename(id, clean)
+            true
+        } catch (_: SQLiteConstraintException) {
+            false
+        }
     }
 
     override suspend fun delete(id: String) {

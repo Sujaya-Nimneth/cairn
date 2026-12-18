@@ -24,10 +24,23 @@
     <string name="vault_error_too_short">Use at least 8 characters.</string>
     <string name="vault_error_mismatch">Passphrases do not match.</string>
     <string name="vault_biometric_unavailable">Biometric unlock is not available on this device.</string>
-    <string name="vault_biometric_enrolled_hint">Biometric unlock is enabled for this vault.</string>
     <string name="vault_show_passphrase">Show passphrase</string>
     <string name="vault_hide_passphrase">Hide passphrase</string>
     <string name="vault_initializing">Opening your encrypted vault…</string>
+    <string name="vault_wiping">Wiping local data…</string>
+    <string name="vault_wipe_incomplete_title">Wipe did not finish</string>
+    <string name="vault_wipe_incomplete_message">Some local items could not be deleted (%1$s). Retry to complete the wipe before creating a new vault.</string>
+    <string name="wipe_target_preferences">preferences</string>
+    <string name="wipe_target_biometric">biometric keys</string>
+    <string name="wipe_target_database">encrypted database</string>
+    <string name="wipe_target_cache">app cache</string>
+    <string name="wipe_target_marker">wipe marker</string>
+    <string name="vault_storage_unreadable_title">Cannot read vault storage</string>
+    <string name="vault_storage_unreadable_message">Cairn could not read your vault preferences. Existing files were left untouched. Retry when storage is available.</string>
+    <string name="vault_storage_corrupted_title">Vault metadata is incomplete</string>
+    <string name="vault_storage_corrupted_message">Your vault metadata is damaged or incomplete. Cairn kept all existing files untouched so your notes are not overwritten.</string>
+    <string name="vault_storage_orphaned_db_title">Encrypted database found</string>
+    <string name="vault_storage_orphaned_db_message">An existing database is present without matching vault metadata. Cairn kept your files untouched to prevent data loss.</string>
 
     <!-- Navigation -->
     <string name="nav_all_notes">All notes</string>
@@ -38,7 +51,6 @@
     <string name="nav_lock">Lock vault</string>
     <string name="nav_manage_labels">Manage labels</string>
     <string name="nav_open_menu">Open navigation</string>
-    <string name="nav_close_menu">Close navigation</string>
 
     <!-- Notes -->
     <string name="notes_search_hint">Search notes</string>
@@ -69,9 +81,14 @@
     <string name="notes_delete_forever">Delete forever</string>
     <string name="notes_delete_forever_title">Delete forever?</string>
     <string name="notes_delete_forever_message">This note cannot be recovered.</string>
+    <string name="notes_interrupted_save_title">Last edit may not have saved</string>
+    <string name="notes_interrupted_save_message">The vault locked before a pending note edit could finish saving. Review your recent note to confirm its contents.</string>
     <string name="notes_pinned_badge">Pinned</string>
     <string name="notes_checklist_progress">%1$d of %2$d</string>
-    <string name="notes_more_items">+%1$d more</string>
+    <plurals name="notes_more_items">
+        <item quantity="one">+%1$d more</item>
+        <item quantity="other">+%1$d more</item>
+    </plurals>
     <string name="tint_default">Default</string>
     <string name="tint_blue">Blue</string>
     <string name="tint_green">Green</string>
@@ -91,6 +108,7 @@
     <string name="editor_checklist_hint">List item</string>
     <string name="editor_add_item">Add item</string>
     <string name="editor_saved">Saved locally · Encrypted</string>
+    <string name="editor_unsaved">Unsaved changes</string>
     <string name="editor_saving">Saving…</string>
     <string name="editor_color_title">Note color</string>
     <string name="editor_labels_title">Labels</string>
@@ -107,6 +125,8 @@
     <string name="editor_delete_message">You can restore this note from Trash.</string>
     <string name="editor_remove_item">Remove item</string>
     <string name="editor_drag_item">Drag to reorder</string>
+    <string name="editor_move_item_up">Move item up</string>
+    <string name="editor_move_item_down">Move item down</string>
     <string name="editor_label_duplicate">That label already exists.</string>
     <string name="editor_label_invalid">Enter a label name.</string>
     <string name="editor_save_failed">Could not save this note.</string>
@@ -123,10 +143,8 @@
     <string name="labels_create_action">Create label</string>
     <string name="labels_rename_title">Rename label</string>
     <string name="labels_delete_title">Delete label?</string>
-    <string name="labels_delete_message">Notes stay in your vault; only the label is removed.</string>
     <string name="labels_delete_message_named">Notes stay in your vault; only “%1$s” is removed.</string>
     <string name="labels_duplicate">That label already exists.</string>
-    <string name="labels_invalid">Enter a label name.</string>
     <string name="labels_create_error">That label already exists or the name is invalid.</string>
     <string name="labels_rename_action">Rename</string>
     <string name="labels_delete_action">Delete</string>
@@ -182,22 +200,31 @@
     <string name="settings_backup_passphrase_title">Backup passphrase</string>
     <string name="settings_backup_passphrase_supporting">Use at least 8 characters. This is separate from your vault passphrase.</string>
     <string name="settings_import_passphrase_title">Decrypt backup</string>
-    <string name="settings_export_working">Exporting…</string>
-    <string name="settings_import_working">Importing…</string>
     <string name="settings_export_action">Export backup</string>
     <string name="settings_import_action">Import backup</string>
     <string name="settings_export_success">Backup exported.</string>
+    <string name="settings_export_too_large">Backup exceeds the maximum supported export size.</string>
     <string name="settings_export_failed">Export failed.</string>
-    <string name="settings_import_success">Imported %1$d notes and %2$d labels.</string>
+    <string name="settings_import_summary">Import complete: added %1$d, updated %2$d, skipped %3$d (%4$s).</string>
+    <plurals name="settings_import_labels">
+        <item quantity="one">%1$d label</item>
+        <item quantity="other">%1$d labels</item>
+    </plurals>
     <string name="settings_import_failed">Import failed.</string>
     <string name="settings_import_decrypt_failed">Could not decrypt this backup.</string>
+    <string name="settings_import_format_mismatch">The selected file does not match this import mode.</string>
     <string name="settings_import_invalid">This file is not a valid Cairn backup.</string>
     <string name="settings_import_unsupported">This backup version is not supported.</string>
+    <string name="settings_import_too_large">This backup exceeds the standard size limits.</string>
     <string name="settings_import_io">Could not read the selected file.</string>
     <string name="settings_file_picker_unavailable">No system file picker is available on this device.</string>
     <string name="settings_plaintext_warning_title">Export plaintext?</string>
-    <string name="settings_plaintext_warning_message">The exported file is not encrypted. Anyone who can read the file can read your notes.</string>
+    <string name="settings_plaintext_warning_message">The exported JSON file is unencrypted. Anyone who can access it can read all of your notes, including archived and trashed notes.</string>
+    <string name="settings_plaintext_markdown_warning_message">The exported Markdown ZIP and its manifest.json are unencrypted. Anyone who can access the archive can read all of your notes, including archived and trashed notes.</string>
     <string name="settings_plaintext_export_action">Export anyway</string>
+    <string name="settings_import_recovery_title">Import oversized backup?</string>
+    <string name="settings_import_recovery_message">This backup exceeds standard Cairn limits. You can import it using expanded recovery limits if you trust the file.</string>
+    <string name="settings_import_recovery_action">Import with recovery limits</string>
     <string name="settings_danger">Danger zone</string>
     <string name="settings_wipe">Wipe all local data</string>
     <string name="settings_wipe_supporting">Deletes the encrypted database, preferences, and Keystore keys.</string>
@@ -205,7 +232,6 @@
     <string name="settings_wipe_message">This permanently deletes every note, label, and setting. There is no undo and no recovery.</string>
     <string name="settings_wipe_confirm_hint">Type WIPE to confirm</string>
     <string name="settings_wipe_action">Wipe everything</string>
-    <string name="settings_wipe_failed">Wipe failed. Try again.</string>
     <string name="settings_about">About</string>
     <string name="settings_about_text">Cairn has no network permission, no analytics, and no crash reporting. Your notes never leave this device unless you export them.</string>
     <string name="settings_status_encrypted">Local only · Encrypted</string>
@@ -213,15 +239,8 @@
 
     <!-- Common -->
     <string name="common_cancel">Cancel</string>
-    <string name="common_delete">Delete</string>
-    <string name="common_restore">Restore</string>
-    <string name="common_save">Save</string>
-    <string name="common_done">Done</string>
     <string name="common_back">Back</string>
     <string name="common_ok">OK</string>
-    <string name="common_continue">Continue</string>
     <string name="common_working">Working…</string>
-    <string name="common_close">Close</string>
     <string name="common_retry">Retry</string>
-    <string name="common_confirm">Confirm</string>
 </resources>

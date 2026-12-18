@@ -61,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -74,6 +75,7 @@ import com.cairn.notes.core.crypto.VaultCrypto
 import com.cairn.notes.domain.model.AutoLockInterval
 import com.cairn.notes.domain.model.DarkMode
 import com.cairn.notes.domain.model.ThemePreset
+import com.cairn.notes.domain.repository.BackupImportMode
 import com.cairn.notes.ui.components.CairnConfirmDialog
 import com.cairn.notes.ui.design.astryx.component.AstryxButton
 import com.cairn.notes.ui.design.astryx.component.AstryxButtonVariant
@@ -112,11 +114,11 @@ fun SettingsScreen(
     }
 
     var pendingEncryptedExport by remember { mutableStateOf<Uri?>(null) }
-    var pendingJsonExport by remember { mutableStateOf<Uri?>(null) }
+    var pendingPlaintextExport by remember { mutableStateOf<PendingPlaintextExport?>(null) }
     var pendingEncryptedImport by remember { mutableStateOf<Uri?>(null) }
     var showExportPassphrase by remember { mutableStateOf(false) }
     var showImportPassphrase by remember { mutableStateOf(false) }
-    var showPlaintextWarning by remember { mutableStateOf(false) }
+    var showRecoveryPassphrase by remember { mutableStateOf(false) }
     var showChangePassphrase by remember { mutableStateOf(false) }
     var wipeConfirmation by remember { mutableStateOf("") }
 
@@ -133,10 +135,7 @@ fun SettingsScreen(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
         viewModel.endExternalFlow()
-        if (uri != null) {
-            pendingJsonExport = uri
-            showPlaintextWarning = true
-        }
+        if (uri != null) viewModel.exportJson(uri)
     }
     val markdownExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip"),
@@ -430,9 +429,7 @@ fun SettingsScreen(
                     supporting = stringResource(R.string.settings_export_json_supporting),
                     onClick = {
                         viewModel.clearMessage()
-                        launchFilePicker {
-                            jsonExportLauncher.launch("cairn-backup-$dateStamp.json")
-                        }
+                        pendingPlaintextExport = PendingPlaintextExport.JSON
                     },
                 )
                 SettingsActionRow(
@@ -441,9 +438,7 @@ fun SettingsScreen(
                     supporting = stringResource(R.string.settings_export_markdown_supporting),
                     onClick = {
                         viewModel.clearMessage()
-                        launchFilePicker {
-                            markdownExportLauncher.launch("cairn-notes-$dateStamp.zip")
-                        }
+                        pendingPlaintextExport = PendingPlaintextExport.MARKDOWN_ZIP
                     },
                 )
                 SettingsActionRow(
@@ -583,21 +578,64 @@ fun SettingsScreen(
         )
     }
 
-    if (showPlaintextWarning) {
+    pendingPlaintextExport?.let { target ->
+        val messageRes = when (target) {
+            PendingPlaintextExport.JSON -> R.string.settings_plaintext_warning_message
+            PendingPlaintextExport.MARKDOWN_ZIP -> R.string.settings_plaintext_markdown_warning_message
+        }
         CairnConfirmDialog(
             title = stringResource(R.string.settings_plaintext_warning_title),
-            message = stringResource(R.string.settings_plaintext_warning_message),
+            message = stringResource(messageRes),
             confirmLabel = stringResource(R.string.settings_plaintext_export_action),
             onConfirm = {
-                pendingJsonExport?.let(viewModel::exportJson)
-                pendingJsonExport = null
-                showPlaintextWarning = false
+                pendingPlaintextExport = null
+                launchFilePicker {
+                    when (target) {
+                        PendingPlaintextExport.JSON ->
+                            jsonExportLauncher.launch("cairn-backup-$dateStamp.json")
+                        PendingPlaintextExport.MARKDOWN_ZIP ->
+                            markdownExportLauncher.launch("cairn-notes-$dateStamp.zip")
+                    }
+                }
             },
             onDismiss = {
-                pendingJsonExport = null
-                showPlaintextWarning = false
+                pendingPlaintextExport = null
             },
             destructive = true,
+        )
+    }
+
+    state.pendingOversizedImport?.let { pending ->
+        if (!showRecoveryPassphrase) {
+            CairnConfirmDialog(
+                title = stringResource(R.string.settings_import_recovery_title),
+                message = stringResource(R.string.settings_import_recovery_message),
+                confirmLabel = stringResource(R.string.settings_import_recovery_action),
+                onConfirm = {
+                    if (pending.mode == BackupImportMode.ENCRYPTED) {
+                        showRecoveryPassphrase = true
+                    } else {
+                        viewModel.confirmOversizedRecovery(passphrase = null)
+                    }
+                },
+                onDismiss = viewModel::dismissOversizedRecovery,
+            )
+        }
+    }
+
+    if (showRecoveryPassphrase) {
+        BackupPassphraseDialog(
+            title = stringResource(R.string.settings_import_passphrase_title),
+            confirmLabel = stringResource(R.string.settings_import_recovery_action),
+            requireConfirmation = false,
+            onDismiss = {
+                showRecoveryPassphrase = false
+                viewModel.dismissOversizedRecovery()
+            },
+            onConfirm = { passphrase ->
+                showRecoveryPassphrase = false
+                viewModel.confirmOversizedRecovery(passphrase)
+            },
         )
     }
 
@@ -1011,20 +1049,24 @@ private fun BackupPassphraseDialog(
 @Composable
 private fun SettingsViewModel.Message.text(): String = when (this) {
     SettingsViewModel.Message.ExportSuccess -> stringResource(R.string.settings_export_success)
+    SettingsViewModel.Message.ExportTooLarge -> stringResource(R.string.settings_export_too_large)
     SettingsViewModel.Message.ExportFailed -> stringResource(R.string.settings_export_failed)
     is SettingsViewModel.Message.ImportSuccess -> stringResource(
-        R.string.settings_import_success,
-        notes,
-        labels,
+        R.string.settings_import_summary,
+        inserted,
+        updated,
+        skipped,
+        pluralStringResource(R.plurals.settings_import_labels, labels, labels),
     )
     SettingsViewModel.Message.DecryptFailed -> stringResource(R.string.settings_import_decrypt_failed)
+    SettingsViewModel.Message.FormatMismatch -> stringResource(R.string.settings_import_format_mismatch)
     SettingsViewModel.Message.InvalidBackup -> stringResource(R.string.settings_import_invalid)
     SettingsViewModel.Message.UnsupportedVersion -> stringResource(R.string.settings_import_unsupported)
+    SettingsViewModel.Message.ImportTooLarge -> stringResource(R.string.settings_import_too_large)
     SettingsViewModel.Message.ImportIo -> stringResource(R.string.settings_import_io)
     SettingsViewModel.Message.ImportFailed -> stringResource(R.string.settings_import_failed)
     SettingsViewModel.Message.FilePickerUnavailable -> stringResource(R.string.settings_file_picker_unavailable)
     SettingsViewModel.Message.BiometricFailed -> stringResource(R.string.vault_error_biometric)
-    SettingsViewModel.Message.WipeFailed -> stringResource(R.string.settings_wipe_failed)
     SettingsViewModel.Message.PassphraseChanged ->
         stringResource(R.string.settings_change_passphrase_success)
     SettingsViewModel.Message.PassphraseTooShort -> stringResource(R.string.vault_error_too_short)
@@ -1053,6 +1095,11 @@ private fun AutoLockInterval.labelRes(): Int = when (this) {
     AutoLockInterval.ONE_MINUTE -> R.string.settings_one_minute
     AutoLockInterval.FIVE_MINUTES -> R.string.settings_five_minutes
     AutoLockInterval.FIFTEEN_MINUTES -> R.string.settings_fifteen_minutes
+}
+
+private enum class PendingPlaintextExport {
+    JSON,
+    MARKDOWN_ZIP,
 }
 
 private fun launchBiometricEnrollment(

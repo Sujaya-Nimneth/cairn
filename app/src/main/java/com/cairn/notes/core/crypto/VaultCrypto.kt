@@ -11,6 +11,7 @@ object VaultCrypto {
 
     const val VERSION = 2
     const val MIN_PASSPHRASE_LENGTH = 8
+    const val MAX_ITERATIONS = 5_000_000
     private const val VERSION_V1 = 1
 
     data class CreatedVault(
@@ -27,8 +28,8 @@ object VaultCrypto {
         require(passphrase.size >= MIN_PASSPHRASE_LENGTH) {
             "Passphrase must be at least $MIN_PASSPHRASE_LENGTH characters"
         }
-        require(iterations >= KeyDerivation.DEFAULT_ITERATIONS) {
-            "Production vaults require at least ${KeyDerivation.DEFAULT_ITERATIONS} iterations"
+        require(iterations in KeyDerivation.DEFAULT_ITERATIONS..MAX_ITERATIONS) {
+            "KDF iterations must be between ${KeyDerivation.DEFAULT_ITERATIONS} and $MAX_ITERATIONS"
         }
 
         val dek = random.nextBytes(AesGcmCipher.KEY_BYTES)
@@ -68,7 +69,9 @@ object VaultCrypto {
             "Passphrase must be at least $MIN_PASSPHRASE_LENGTH characters"
         }
         require(dek.size == AesGcmCipher.KEY_BYTES)
-        require(iterations >= KeyDerivation.DEFAULT_ITERATIONS)
+        require(iterations in KeyDerivation.DEFAULT_ITERATIONS..MAX_ITERATIONS) {
+            "KDF iterations must be between ${KeyDerivation.DEFAULT_ITERATIONS} and $MAX_ITERATIONS"
+        }
         return wrap(passphrase, dek, random, iterations, now)
     }
 
@@ -79,12 +82,15 @@ object VaultCrypto {
         require(metadata.kdfAlgorithm == KeyDerivation.ALGORITHM) {
             "Unsupported KDF algorithm"
         }
-        require(metadata.iterations >= KeyDerivation.DEFAULT_ITERATIONS) {
-            "KDF iteration count is below the security floor"
+        require(metadata.iterations in KeyDerivation.DEFAULT_ITERATIONS..MAX_ITERATIONS) {
+            "KDF iteration count is outside the supported bounds"
         }
         require(metadata.salt.size == KeyDerivation.SALT_BYTES) { "Invalid KDF salt" }
         require(metadata.wrappedDek.size > 1 + AesGcmCipher.IV_BYTES + AesGcmCipher.TAG_BITS / 8) {
             "Wrapped vault key is truncated"
+        }
+        require(metadata.wrappedDek[0] == AesGcmCipher.BLOB_VERSION) {
+            "Unsupported wrapped vault key cipher version"
         }
     }
 

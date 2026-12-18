@@ -66,7 +66,13 @@ class MainActivity : FragmentActivity() {
 
             AstryxTheme(preset = settings.themePreset, darkTheme = effectiveDark) {
                 Surface(color = AstryxTheme.colors.backgroundBody) {
-                    CairnRoot(lockState = lockState)
+                    CairnRoot(
+                        lockState = lockState,
+                        onRetryInit = {
+                            lifecycleScope.launch { vaultSession.retryInitialize() }
+                        },
+                        onRetryWipe = { vaultSession.startWipe() },
+                    )
                 }
             }
         }

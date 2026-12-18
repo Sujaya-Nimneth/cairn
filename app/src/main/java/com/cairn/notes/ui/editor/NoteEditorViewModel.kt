@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.cairn.notes.core.crypto.VaultLockedException
+import com.cairn.notes.core.session.VaultSaveCoordinator
 import com.cairn.notes.domain.model.ChecklistItem
 import com.cairn.notes.domain.model.Label
 import com.cairn.notes.domain.model.NoteDraft
@@ -14,6 +15,7 @@ import com.cairn.notes.domain.repository.LabelsRepository
 import com.cairn.notes.domain.repository.NotesRepository
 import com.cairn.notes.ui.navigation.Destinations
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,7 +24,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -34,12 +35,21 @@ import javax.inject.Inject
 class NoteEditorViewModel @Inject constructor(
     private val notesRepository: NotesRepository,
     private val labelsRepository: LabelsRepository,
+    private val saveCoordinator: VaultSaveCoordinator,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
     enum class LabelError {
         INVALID,
         DUPLICATE,
+    }
+
+    enum class SaveStatus {
+        IDLE,
+        DIRTY,
+        SAVING,
+        SAVED,
+        FAILED,
     }
 
     private val noteIdArg: String =
@@ -71,11 +81,12 @@ class NoteEditorViewModel @Inject constructor(
         val selectedLabelIds: Set<String> = emptySet(),
         val allLabels: List<Label> = emptyList(),
         val labelError: LabelError? = null,
-        val saving: Boolean = false,
-        val saveFailed: Boolean = false,
+        val saveStatus: SaveStatus = SaveStatus.IDLE,
         val persisted: Boolean = false,
         val createdAt: Long = System.currentTimeMillis(),
     ) {
+        val saving: Boolean get() = saveStatus == SaveStatus.SAVING
+        val saveFailed: Boolean get() = saveStatus == SaveStatus.FAILED
         val hasContent: Boolean
             get() = title.isNotBlank() ||
                 body.isNotBlank() ||
@@ -100,8 +111,20 @@ class NoteEditorViewModel @Inject constructor(
     private var debounceJob: Job? = null
     private var editRevision = 0L
     private var savedRevision = 0L
+    private val sessionEpoch: Long? = saveCoordinator.currentUnlockEpoch()
+    private var unregisterFlush: () -> Unit = {}
 
     init {
+        if (sessionEpoch != null) {
+            unregisterFlush = saveCoordinator.registerPendingFlush(sessionEpoch) {
+                cancelPendingSave()
+                if (!hasUnsavedChanges()) {
+                    true
+                } else {
+                    saveNow()
+                }
+            }
+        }
         viewModelScope.launch {
             labelsRepository.observeLabels().collect { summaries ->
                 _state.update { current ->
@@ -137,6 +160,7 @@ class NoteEditorViewModel @Inject constructor(
                 },
                 selectedLabelIds = note.labels.map { label -> label.id }.toSet(),
                 persisted = true,
+                saveStatus = if (editRevision > savedRevision) SaveStatus.DIRTY else SaveStatus.SAVED,
                 createdAt = note.createdAt,
             )
         }
@@ -229,7 +253,7 @@ class NoteEditorViewModel @Inject constructor(
     fun addChecklistItem() {
         _state.update { current ->
             current.copy(
-                checklist = current.checklist + ChecklistItem(sortOrder = current.checklist.size),
+                checklist = NoteOrdering.insertUnchecked(current.checklist, ChecklistItem()),
             )
         }
         markEdited()
@@ -274,7 +298,18 @@ class NoteEditorViewModel @Inject constructor(
             if (!saveNow()) return@launch
             val target = !_state.value.archived
             if (_state.value.persisted || _state.value.hasContent) {
-                notesRepository.setArchived(noteId, target)
+                try {
+                    notesRepository.setArchived(noteId, target)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: VaultLockedException) {
+                    saveCoordinator.recordInterruptedSave()
+                    _state.update { it.copy(saveStatus = SaveStatus.FAILED) }
+                    return@launch
+                } catch (_: Throwable) {
+                    _state.update { it.copy(saveStatus = SaveStatus.FAILED) }
+                    return@launch
+                }
             }
             onDone()
         }
@@ -285,7 +320,18 @@ class NoteEditorViewModel @Inject constructor(
             cancelPendingSave()
             if (!saveNow()) return@launch
             if (_state.value.persisted || _state.value.hasContent) {
-                notesRepository.trash(noteId)
+                try {
+                    notesRepository.trash(noteId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: VaultLockedException) {
+                    saveCoordinator.recordInterruptedSave()
+                    _state.update { it.copy(saveStatus = SaveStatus.FAILED) }
+                    return@launch
+                } catch (_: Throwable) {
+                    _state.update { it.copy(saveStatus = SaveStatus.FAILED) }
+                    return@launch
+                }
             }
             onDone()
         }
@@ -304,6 +350,9 @@ class NoteEditorViewModel @Inject constructor(
 
     private fun markEdited() {
         editRevision++
+        _state.update {
+            if (it.saveStatus == SaveStatus.SAVING) it else it.copy(saveStatus = SaveStatus.DIRTY)
+        }
         scheduleSave()
     }
 
@@ -311,7 +360,8 @@ class NoteEditorViewModel @Inject constructor(
         debounceJob?.cancel()
         debounceJob = viewModelScope.launch {
             delay(SAVE_DEBOUNCE_MS)
-            saveNow()
+            debounceJob = null
+            viewModelScope.launch { saveNow() }
         }
     }
 
@@ -320,63 +370,92 @@ class NoteEditorViewModel @Inject constructor(
         debounceJob = null
     }
 
-    private fun hasUnsavedChanges(): Boolean {
-        val current = _state.value
+    private fun hasUnsavedChanges(): Boolean = hasUnsavedChangesLocked(_state.value)
+
+    private fun hasUnsavedChangesLocked(current: UiState): Boolean {
         if (current.loading || current.missing || current.isTrashed) return false
+        if (editRevision > savedRevision) return true
         if (!current.persisted) return current.hasContent
-        return editRevision > savedRevision
+        return false
     }
 
     override fun onCleared() {
+        unregisterFlush()
         cancelPendingSave()
         if (!hasUnsavedChanges()) return
+        if (sessionEpoch != null && !saveCoordinator.isSessionEpochActive(sessionEpoch)) {
+            return
+        }
         // viewModelScope is cancelled before onCleared runs, so use a short
-        // non-cancellable scope. If the vault locked first the DB is closed
-        // and saveNow fails closed on VaultLockedException.
+        // non-cancellable scope guarded by sessionEpoch so a late job cannot
+        // write into a later unlocked session.
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             saveNow()
         }
     }
 
     private suspend fun saveNow(): Boolean = saveMutex.withLock {
-        val current = _state.value
-        if (current.loading || current.missing || current.isTrashed) return@withLock true
-        if (!current.hasContent && !current.persisted) return@withLock true
+        while (true) {
+            val current = _state.value
+            if (current.loading || current.missing || current.isTrashed) return@withLock true
+            if (!hasUnsavedChangesLocked(current)) {
+                _state.update {
+                    it.copy(saveStatus = if (it.persisted) SaveStatus.SAVED else SaveStatus.IDLE)
+                }
+                return@withLock true
+            }
+            if (sessionEpoch != null && !saveCoordinator.isSessionEpochActive(sessionEpoch)) {
+                return@withLock false
+            }
 
-        val revision = editRevision
-        _state.update { it.copy(saving = true, saveFailed = false) }
-        val checklist = current.checklist
-            .filter { it.text.isNotBlank() }
-            .mapIndexed { index, item -> item.copy(sortOrder = index) }
-        val draft = NoteDraft(
-            id = noteId,
-            title = current.title,
-            body = current.body,
-            type = current.type,
-            tint = current.tint,
-            isPinned = current.pinned,
-            isArchived = current.archived,
-            checklist = checklist,
-            labelIds = current.selectedLabelIds,
-            createdAt = current.createdAt,
-            existing = current.persisted,
-        )
-        try {
-            notesRepository.saveNote(draft)
-            savedRevision = maxOf(savedRevision, revision)
-            _state.update { it.copy(saving = false, persisted = true) }
-            true
-        } catch (error: kotlinx.coroutines.CancellationException) {
-            throw error
-        } catch (error: VaultLockedException) {
-            // The vault locked while the debounce was pending; fail closed
-            // without overwriting the UI with a spurious save error.
-            _state.update { it.copy(saving = false) }
-            false
-        } catch (error: Throwable) {
-            _state.update { it.copy(saving = false, saveFailed = true) }
-            false
+            val revision = editRevision
+            _state.update { it.copy(saveStatus = SaveStatus.SAVING) }
+            val checklist = current.checklist
+                .filter { it.text.isNotBlank() }
+                .mapIndexed { index, item -> item.copy(sortOrder = index) }
+            val draft = NoteDraft(
+                id = noteId,
+                title = current.title,
+                body = current.body,
+                type = current.type,
+                tint = current.tint,
+                isPinned = current.pinned,
+                isArchived = current.archived,
+                checklist = checklist,
+                labelIds = current.selectedLabelIds,
+                createdAt = current.createdAt,
+                existing = current.persisted,
+            )
+            try {
+                notesRepository.saveNote(draft)
+                savedRevision = maxOf(savedRevision, revision)
+                if (editRevision > savedRevision) {
+                    _state.update { it.copy(persisted = true, saveStatus = SaveStatus.DIRTY) }
+                    continue
+                }
+                _state.update { it.copy(persisted = true, saveStatus = SaveStatus.SAVED) }
+                return@withLock true
+            } catch (error: CancellationException) {
+                _state.update {
+                    val fallback = when {
+                        editRevision > savedRevision -> SaveStatus.DIRTY
+                        it.persisted -> SaveStatus.SAVED
+                        else -> SaveStatus.IDLE
+                    }
+                    it.copy(saveStatus = fallback)
+                }
+                throw error
+            } catch (error: VaultLockedException) {
+                saveCoordinator.recordInterruptedSave()
+                _state.update { it.copy(saveStatus = SaveStatus.FAILED) }
+                return@withLock false
+            } catch (error: Throwable) {
+                _state.update { it.copy(saveStatus = SaveStatus.FAILED) }
+                return@withLock false
+            }
         }
+        @Suppress("UNREACHABLE_CODE")
+        true
     }
 
     private companion object {

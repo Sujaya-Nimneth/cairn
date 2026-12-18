@@ -3,6 +3,7 @@ package com.cairn.notes.ui.notes
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.cairn.notes.core.session.VaultSaveCoordinator
 import com.cairn.notes.core.session.VaultSession
 import com.cairn.notes.domain.model.LabelSummary
 import com.cairn.notes.domain.model.Note
@@ -34,6 +35,7 @@ class NotesViewModel @Inject constructor(
     private val notesRepository: NotesRepository,
     private val labelsRepository: LabelsRepository,
     private val vaultSession: VaultSession,
+    private val saveCoordinator: VaultSaveCoordinator,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -51,6 +53,7 @@ class NotesViewModel @Inject constructor(
         val trashCount: Int = 0,
         val loading: Boolean = true,
         val showEmptyTrashDialog: Boolean = false,
+        val interruptedSaveNotice: Boolean = false,
     )
 
     private val _state = MutableStateFlow(
@@ -78,6 +81,11 @@ class NotesViewModel @Inject constructor(
         viewModelScope.launch {
             notesRepository.observeTrashCount().collect { count ->
                 _state.update { it.copy(trashCount = count) }
+            }
+        }
+        viewModelScope.launch {
+            saveCoordinator.interruptedSaveNotice.collect { noticed ->
+                _state.update { it.copy(interruptedSaveNotice = noticed) }
             }
         }
     }
@@ -176,5 +184,9 @@ class NotesViewModel @Inject constructor(
 
     fun lockVault() {
         vaultSession.lock()
+    }
+
+    fun dismissInterruptedSaveNotice() {
+        saveCoordinator.acknowledgeInterruptedSave()
     }
 }

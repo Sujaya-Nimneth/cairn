@@ -39,6 +39,7 @@ import com.cairn.notes.domain.model.Note
 import com.cairn.notes.domain.model.NoteMode
 import com.cairn.notes.domain.model.NoteType
 import com.cairn.notes.ui.components.CairnConfirmDialog
+import com.cairn.notes.ui.components.CairnNoticeDialog
 import com.cairn.notes.ui.design.astryx.component.AstryxSectionHeader
 import com.cairn.notes.ui.design.astryx.theme.AstryxTheme
 import kotlinx.coroutines.launch
@@ -198,6 +199,15 @@ fun NotesScreen(
             },
             onDismiss = { pendingDeleteId = null },
             destructive = true,
+        )
+    }
+
+    if (state.interruptedSaveNotice) {
+        CairnNoticeDialog(
+            title = stringResource(R.string.notes_interrupted_save_title),
+            message = stringResource(R.string.notes_interrupted_save_message),
+            confirmLabel = stringResource(R.string.common_ok),
+            onDismiss = viewModel::dismissInterruptedSaveNotice,
         )
     }
 }

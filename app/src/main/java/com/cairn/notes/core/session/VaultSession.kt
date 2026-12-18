@@ -10,12 +10,16 @@ import com.cairn.notes.domain.model.AppSettings
 import com.cairn.notes.domain.model.AutoLockInterval
 import com.cairn.notes.domain.model.BiometricMetadata
 import com.cairn.notes.domain.model.VaultMetadata
+import com.cairn.notes.domain.model.VaultMetadataLoadResult
 import com.cairn.notes.domain.repository.SettingsRepository
 import com.cairn.notes.domain.repository.VaultMetadataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.security.GeneralSecurityException
 import javax.crypto.Cipher
 import javax.inject.Inject
@@ -44,18 +49,53 @@ import javax.inject.Singleton
  * an unlocked state after the vault was torn down.
  */
 @Singleton
-class VaultSession @Inject constructor(
+class VaultSession internal constructor(
     private val metadataStore: VaultMetadataStore,
     private val settingsRepository: SettingsRepository,
     private val databaseProvider: VaultDatabaseProvider,
     private val keyStore: VaultKeyStore,
     private val biometricVaultKey: BiometricVaultKey,
-) {
+    private val wipeMarkerStore: WipeMarkerStore,
+    private val elapsedRealtime: () -> Long,
+    private val externalFlowTimeoutMs: Long = EXTERNAL_FLOW_TIMEOUT_MS,
+    private val pendingFlushTimeoutMs: Long = PENDING_FLUSH_TIMEOUT_MS,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val timerDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
+) : VaultSaveCoordinator {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    @Inject
+    constructor(
+        metadataStore: VaultMetadataStore,
+        settingsRepository: SettingsRepository,
+        databaseProvider: VaultDatabaseProvider,
+        keyStore: VaultKeyStore,
+        biometricVaultKey: BiometricVaultKey,
+        wipeMarkerStore: WipeMarkerStore,
+    ) : this(
+        metadataStore = metadataStore,
+        settingsRepository = settingsRepository,
+        databaseProvider = databaseProvider,
+        keyStore = keyStore,
+        biometricVaultKey = biometricVaultKey,
+        wipeMarkerStore = wipeMarkerStore,
+        elapsedRealtime = { SystemClock.elapsedRealtime() },
+        externalFlowTimeoutMs = EXTERNAL_FLOW_TIMEOUT_MS,
+        pendingFlushTimeoutMs = PENDING_FLUSH_TIMEOUT_MS,
+        ioDispatcher = Dispatchers.IO,
+        timerDispatcher = Dispatchers.Default,
+        defaultDispatcher = Dispatchers.Default,
+    )
+
+    private val scope = CoroutineScope(SupervisorJob() + defaultDispatcher)
+    private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val timerScope = CoroutineScope(SupervisorJob() + timerDispatcher)
 
     private val _state = MutableStateFlow<LockState>(LockState.Initializing)
     val state: StateFlow<LockState> = _state.asStateFlow()
+
+    private val _interruptedSaveNotice = MutableStateFlow(false)
+    override val interruptedSaveNotice: StateFlow<Boolean> = _interruptedSaveNotice.asStateFlow()
 
     private val stateLock = Any()
     private val transitionMutex = Mutex()
@@ -65,9 +105,12 @@ class VaultSession @Inject constructor(
 
     private var autoLockJob: Job? = null
     private var backgroundedAt: Long? = null
+    private var isForeground: Boolean = true
+    private var openingAttemptActive: Boolean = false
     private var lastMetadata: VaultMetadata? = null
     private var biometricMetadata: BiometricMetadata? = null
     private var pendingBiometricAlias: String? = null
+    private var biometricUnlockEpoch: Long? = null
 
     private var externalFlowDepth = 0
     private var externalFlowTimeoutJob: Job? = null
@@ -75,8 +118,17 @@ class VaultSession @Inject constructor(
     /** Non-null while the database is closing and the key store is clearing. */
     private var teardown: CompletableDeferred<Unit>? = null
 
-    /** Incremented on every lock/wipe so an in-flight unlock can abort. */
+    /** Incremented on every lock/wipe/invalidate so an in-flight unlock can abort. */
     private var epoch = 0L
+
+    /** Incremented each time a new [LockState.Unlocked] session is published. */
+    private var unlockEpoch = 0L
+
+    /** Temporarily equals the closing session's [unlockEpoch] while bounded teardown flushes run. */
+    private var closingUnlockEpoch: Long? = null
+
+    private var nextFlushRegistrationId = 0L
+    private val pendingFlushes = mutableMapOf<Long, MutableMap<Long, suspend () -> Boolean>>()
 
     init {
         scope.launch {
@@ -91,46 +143,207 @@ class VaultSession @Inject constructor(
             synchronized(stateLock) {
                 if (_state.value != LockState.Initializing) return
             }
-            val metadata = runCatching { metadataStore.loadVaultMetadata() }.getOrNull()
-            val storedBiometric = runCatching { metadataStore.loadBiometricMetadata() }.getOrNull()
-            val validBiometric = storedBiometric?.takeIf { biometricVaultKey.hasKey(it.alias) }
-            if (storedBiometric != null && validBiometric == null) {
-                runCatching { metadataStore.clearBiometricMetadata() }
+            initializeLocked()
+        }
+    }
+
+    suspend fun retryInitialize() {
+        transitionMutex.withLock {
+            val canRetry = synchronized(stateLock) {
+                _state.value is LockState.StorageError || _state.value == LockState.Initializing
             }
+            if (!canRetry) return
             synchronized(stateLock) {
-                lastMetadata = metadata
-                biometricMetadata = validBiometric
-                _state.value = if (metadata == null) LockState.NoVault else LockState.Locked
+                _state.value = LockState.Initializing
+            }
+            initializeLocked()
+        }
+    }
+
+    private suspend fun initializeLocked() {
+        val wipePending = try {
+            withContext(ioDispatcher) { wipeMarkerStore.isWipePending() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            synchronized(stateLock) {
+                lastMetadata = null
+                biometricMetadata = null
+                _state.value = LockState.StorageError(VaultStorageError.UNREADABLE_STORAGE)
+            }
+            return
+        }
+        if (wipePending) {
+            executeWipeLocked()
+            return
+        }
+
+        try {
+            currentSettings = settingsRepository.current()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            // Keep default settings if preferences read fails.
+        }
+        val metadataState = metadataStore.loadVaultMetadataState()
+        val hasDb = try {
+            withContext(ioDispatcher) { databaseProvider.hasDatabaseFiles() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            synchronized(stateLock) {
+                lastMetadata = null
+                biometricMetadata = null
+                _state.value = LockState.StorageError(VaultStorageError.UNREADABLE_STORAGE)
+            }
+            return
+        }
+
+        when (metadataState) {
+            is VaultMetadataLoadResult.Valid -> {
+                val storedBiometric = try {
+                    metadataStore.loadBiometricMetadata()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    null
+                }
+                val validBiometric = storedBiometric?.takeIf { biometricVaultKey.hasKey(it.alias) }
+                if (storedBiometric != null && validBiometric == null) {
+                    try {
+                        metadataStore.clearBiometricMetadata()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Throwable) {
+                        // Best-effort cleanup of stale biometric metadata.
+                    }
+                }
+                synchronized(stateLock) {
+                    lastMetadata = metadataState.metadata
+                    biometricMetadata = validBiometric
+                    _state.value = LockState.Locked
+                }
+            }
+            VaultMetadataLoadResult.Missing -> {
+                synchronized(stateLock) {
+                    lastMetadata = null
+                    biometricMetadata = null
+                    _state.value = if (hasDb) {
+                        LockState.StorageError(VaultStorageError.DATABASE_WITHOUT_METADATA)
+                    } else {
+                        LockState.NoVault
+                    }
+                }
+            }
+            is VaultMetadataLoadResult.Incomplete -> {
+                synchronized(stateLock) {
+                    lastMetadata = null
+                    biometricMetadata = null
+                    _state.value = LockState.StorageError(VaultStorageError.CORRUPTED_METADATA)
+                }
+            }
+            is VaultMetadataLoadResult.Unreadable -> {
+                synchronized(stateLock) {
+                    lastMetadata = null
+                    biometricMetadata = null
+                    _state.value = LockState.StorageError(VaultStorageError.UNREADABLE_STORAGE)
+                }
             }
         }
     }
 
     suspend fun createVault(passphrase: CharArray): VaultOutcome =
-        withContext(Dispatchers.Default) {
+        withContext(defaultDispatcher) {
             try {
                 transitionMutex.withLock {
                     val startEpoch = synchronized(stateLock) {
-                        if (_state.value == LockState.Unlocked) {
+                        if (_state.value != LockState.NoVault) {
                             return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
                         }
                         epoch
                     }
+                    if (passphrase.size < VaultCrypto.MIN_PASSPHRASE_LENGTH) {
+                        return@withLock VaultOutcome.Failure(VaultError.WEAK_PASSPHRASE)
+                    }
+
+                    val currentMetadataState = metadataStore.loadVaultMetadataState()
+                    val hasDb = try {
+                        withContext(ioDispatcher) { databaseProvider.hasDatabaseFiles() }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Throwable) {
+                        synchronized(stateLock) {
+                            _state.value = LockState.StorageError(VaultStorageError.UNREADABLE_STORAGE)
+                        }
+                        return@withLock VaultOutcome.Failure(VaultError.STORAGE)
+                    }
+                    if (currentMetadataState !is VaultMetadataLoadResult.Missing || hasDb) {
+                        initializeLocked()
+                        return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
+                    }
+
                     val created = try {
                         VaultCrypto.create(passphrase)
                     } catch (error: IllegalArgumentException) {
                         return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
                     }
                     try {
-                        metadataStore.saveVaultMetadata(created.metadata)
-                        synchronized(stateLock) { lastMetadata = created.metadata }
-                        if (openAndInstall(created.dek, startEpoch)) {
-                            synchronized(stateLock) { biometricMetadata = null }
-                            VaultOutcome.Success
-                        } else {
+                        val written = try {
+                            metadataStore.saveVaultMetadataIfAbsent(created.metadata)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Throwable) {
+                            return@withLock VaultOutcome.Failure(VaultError.STORAGE)
+                        }
+                        if (!written) {
+                            initializeLocked()
+                            return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
+                        }
+                        synchronized(stateLock) {
+                            lastMetadata = created.metadata
+                            biometricMetadata = null
+                        }
+                        try {
+                            if (openAndInstall(created.dek, startEpoch)) {
+                                VaultOutcome.Success
+                            } else {
+                                synchronized(stateLock) {
+                                    _state.value = LockState.Locked
+                                }
+                                VaultOutcome.Failure(VaultError.LOCKED)
+                            }
+                        } catch (cancelled: CancellationException) {
+                            synchronized(stateLock) {
+                                if (_state.value == LockState.NoVault) {
+                                    _state.value = LockState.Locked
+                                }
+                            }
+                            throw cancelled
+                        } catch (error: Throwable) {
+                            val dbCreated = runCatching {
+                                withContext(NonCancellable + ioDispatcher) {
+                                    databaseProvider.hasDatabaseFiles()
+                                }
+                            }.getOrDefault(true)
+                            val rolledBack = if (!dbCreated) {
+                                runCatching {
+                                    withContext(NonCancellable) {
+                                        metadataStore.clearVaultMetadataIfMatches(created.metadata)
+                                    }
+                                }.getOrDefault(false)
+                            } else {
+                                false
+                            }
+                            synchronized(stateLock) {
+                                if (rolledBack) {
+                                    lastMetadata = null
+                                    _state.value = LockState.NoVault
+                                } else {
+                                    _state.value = LockState.Locked
+                                }
+                            }
                             VaultOutcome.Failure(VaultError.STORAGE)
                         }
-                    } catch (error: Throwable) {
-                        VaultOutcome.Failure(VaultError.STORAGE)
                     } finally {
                         created.dek.fill(0)
                     }
@@ -141,18 +354,28 @@ class VaultSession @Inject constructor(
         }
 
     suspend fun unlock(passphrase: CharArray): VaultOutcome =
-        withContext(Dispatchers.Default) {
+        withContext(defaultDispatcher) {
             try {
                 transitionMutex.withLock {
                     val startEpoch = synchronized(stateLock) {
                         if (_state.value == LockState.Unlocked) {
                             return@withLock VaultOutcome.Success
                         }
+                        if (_state.value != LockState.Locked) {
+                            return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
+                        }
                         epoch
                     }
                     val metadata = synchronized(stateLock) { lastMetadata }
-                        ?: runCatching { metadataStore.loadVaultMetadata() }.getOrNull()
-                        ?: return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
+                        ?: when (val loaded = metadataStore.loadVaultMetadataState()) {
+                            is VaultMetadataLoadResult.Valid -> loaded.metadata
+                            is VaultMetadataLoadResult.Unreadable -> {
+                                return@withLock VaultOutcome.Failure(VaultError.STORAGE)
+                            }
+                            VaultMetadataLoadResult.Missing,
+                            is VaultMetadataLoadResult.Incomplete,
+                            -> return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
+                        }
                     val dek = try {
                         VaultCrypto.unlock(passphrase, metadata)
                     } catch (error: GeneralSecurityException) {
@@ -165,8 +388,10 @@ class VaultSession @Inject constructor(
                         if (openAndInstall(dek, startEpoch)) {
                             VaultOutcome.Success
                         } else {
-                            VaultOutcome.Failure(VaultError.STORAGE)
+                            VaultOutcome.Failure(VaultError.LOCKED)
                         }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (error: Throwable) {
                         VaultOutcome.Failure(VaultError.STORAGE)
                     } finally {
@@ -185,7 +410,7 @@ class VaultSession @Inject constructor(
     suspend fun changePassphrase(
         currentPassphrase: CharArray,
         newPassphrase: CharArray,
-    ): VaultOutcome = withContext(Dispatchers.Default) {
+    ): VaultOutcome = withContext(defaultDispatcher) {
         try {
             transitionMutex.withLock {
                 synchronized(stateLock) {
@@ -197,8 +422,15 @@ class VaultSession @Inject constructor(
                     return@withLock VaultOutcome.Failure(VaultError.WEAK_PASSPHRASE)
                 }
                 val metadata = synchronized(stateLock) { lastMetadata }
-                    ?: runCatching { metadataStore.loadVaultMetadata() }.getOrNull()
-                    ?: return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
+                    ?: when (val loaded = metadataStore.loadVaultMetadataState()) {
+                        is VaultMetadataLoadResult.Valid -> loaded.metadata
+                        is VaultMetadataLoadResult.Unreadable -> {
+                            return@withLock VaultOutcome.Failure(VaultError.STORAGE)
+                        }
+                        VaultMetadataLoadResult.Missing,
+                        is VaultMetadataLoadResult.Incomplete,
+                        -> return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
+                    }
                 val dek = try {
                     VaultCrypto.unlock(currentPassphrase, metadata)
                 } catch (error: GeneralSecurityException) {
@@ -211,6 +443,8 @@ class VaultSession @Inject constructor(
                     metadataStore.saveVaultMetadata(rewrapped)
                     synchronized(stateLock) { lastMetadata = rewrapped }
                     VaultOutcome.Success
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (error: Throwable) {
                     VaultOutcome.Failure(VaultError.STORAGE)
                 } finally {
@@ -223,29 +457,104 @@ class VaultSession @Inject constructor(
         }
     }
 
+    override fun currentUnlockEpoch(): Long? = synchronized(stateLock) {
+        if (_state.value == LockState.Unlocked) unlockEpoch else null
+    }
+
+    override fun isSessionEpochActive(expectedUnlockEpoch: Long): Boolean = synchronized(stateLock) {
+        (_state.value == LockState.Unlocked && unlockEpoch == expectedUnlockEpoch) ||
+            closingUnlockEpoch == expectedUnlockEpoch
+    }
+
+    override fun registerPendingFlush(
+        expectedUnlockEpoch: Long,
+        flush: suspend () -> Boolean,
+    ): () -> Unit {
+        val registrationId = synchronized(stateLock) {
+            if (_state.value != LockState.Unlocked || unlockEpoch != expectedUnlockEpoch) {
+                return {}
+            }
+            val id = ++nextFlushRegistrationId
+            pendingFlushes.getOrPut(expectedUnlockEpoch) { linkedMapOf() }[id] = flush
+            id
+        }
+        return {
+            synchronized(stateLock) {
+                val map = pendingFlushes[expectedUnlockEpoch]
+                map?.remove(registrationId)
+                if (map?.isEmpty() == true) {
+                    pendingFlushes.remove(expectedUnlockEpoch)
+                }
+            }
+        }
+    }
+
+    override fun recordInterruptedSave() {
+        _interruptedSaveNotice.value = true
+    }
+
+    override fun acknowledgeInterruptedSave() {
+        _interruptedSaveNotice.value = false
+    }
+
     /**
      * Flips the state to [LockState.Locked] synchronously so the UI unmounts,
-     * then closes SQLCipher and clears the key off the main thread. No unlock
-     * can reopen the database until this teardown completes.
+     * runs any bounded pending editor flush, then closes SQLCipher and clears
+     * the key off the main thread. Also invalidates any pending unlock, create,
+     * or biometric prompt attempt.
      */
     fun lock() {
-        val signal = CompletableDeferred<Unit>()
+        var signal: CompletableDeferred<Unit>? = null
+        var flushes: List<suspend () -> Boolean> = emptyList()
+        var closingEpoch: Long? = null
         synchronized(stateLock) {
-            if (_state.value != LockState.Unlocked) return
-            _state.value = if (lastMetadata != null) LockState.Locked else LockState.NoVault
             epoch++
+            biometricUnlockEpoch = null
             cancelScheduledWorkLocked()
             backgroundedAt = null
             externalFlowDepth = 0
-            teardown = signal
+            if (_state.value != LockState.Unlocked) return
+            closingEpoch = unlockEpoch
+            closingUnlockEpoch = closingEpoch
+            flushes = pendingFlushes.remove(closingEpoch)?.values?.toList().orEmpty()
+            _state.value = if (lastMetadata != null) LockState.Locked else LockState.NoVault
+            signal = CompletableDeferred<Unit>().also { teardown = it }
         }
-        scope.launch(Dispatchers.IO) {
-            runCatching { databaseProvider.close() }
-            keyStore.clear()
-            synchronized(stateLock) {
-                if (teardown === signal) teardown = null
+        val closeSignal = signal ?: return
+        ioScope.launch {
+            try {
+                if (flushes.isNotEmpty()) {
+                    val flushedAll = withTimeoutOrNull(pendingFlushTimeoutMs) {
+                        var allSucceeded = true
+                        for (flush in flushes) {
+                            val ok = try {
+                                flush()
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Throwable) {
+                                false
+                            }
+                            if (!ok) allSucceeded = false
+                        }
+                        allSucceeded
+                    } ?: false
+                    if (!flushedAll) {
+                        _interruptedSaveNotice.value = true
+                    }
+                }
+            } finally {
+                synchronized(stateLock) {
+                    if (closingUnlockEpoch == closingEpoch) {
+                        closingUnlockEpoch = null
+                    }
+                }
+                runCatching { databaseProvider.close() }
+                keyStore.clear()
+                synchronized(stateLock) {
+                    if (teardown === closeSignal) teardown = null
+                }
+                closeSignal.complete(Unit)
             }
-            signal.complete(Unit)
         }
     }
 
@@ -261,8 +570,8 @@ class VaultSession @Inject constructor(
             autoLockJob?.cancel()
             autoLockJob = null
             externalFlowTimeoutJob?.cancel()
-            externalFlowTimeoutJob = scope.launch {
-                delay(EXTERNAL_FLOW_TIMEOUT_MS)
+            externalFlowTimeoutJob = timerScope.launch {
+                delay(externalFlowTimeoutMs)
                 val shouldLock = synchronized(stateLock) {
                     if (externalFlowDepth > 0) {
                         externalFlowDepth = 0
@@ -290,38 +599,30 @@ class VaultSession @Inject constructor(
     }
 
     fun onAppBackgrounded() {
-        var lockImmediately = false
+        var lockNow = false
         synchronized(stateLock) {
-            if (_state.value != LockState.Unlocked) return
+            isForeground = false
             if (externalFlowDepth > 0) return
-            backgroundedAt = SystemClock.elapsedRealtime()
+            backgroundedAt = elapsedRealtime()
             val interval = currentSettings.autoLock
             if (interval == AutoLockInterval.IMMEDIATELY) {
-                lockImmediately = true
-            } else {
-                autoLockJob?.cancel()
-                autoLockJob = scope.launch {
-                    delay(interval.millis)
-                    val shouldLock = synchronized(stateLock) {
-                        _state.value == LockState.Unlocked &&
-                            externalFlowDepth == 0 &&
-                            AutoLockPolicy.shouldLock(
-                                interval,
-                                backgroundedAt,
-                                SystemClock.elapsedRealtime(),
-                            )
-                    }
-                    if (shouldLock) lock()
+                if (_state.value == LockState.Unlocked) {
+                    lockNow = true
+                } else {
+                    epoch++
+                    biometricUnlockEpoch = null
                 }
+            } else if (_state.value == LockState.Unlocked || openingAttemptActive) {
+                scheduleAutoLockLocked(interval, interval.millis)
             }
         }
-        if (lockImmediately) lock()
+        if (lockNow) lock()
     }
 
     fun onAppForegrounded() {
         var shouldLock = false
         synchronized(stateLock) {
-            if (_state.value != LockState.Unlocked) return
+            isForeground = true
             if (externalFlowDepth > 0) return
             autoLockJob?.cancel()
             autoLockJob = null
@@ -330,15 +631,14 @@ class VaultSession @Inject constructor(
             shouldLock = AutoLockPolicy.shouldLock(
                 currentSettings.autoLock,
                 since,
-                SystemClock.elapsedRealtime(),
+                elapsedRealtime(),
             )
         }
         if (shouldLock) lock()
     }
 
     fun onScreenOff() {
-        val unlocked = synchronized(stateLock) { _state.value == LockState.Unlocked }
-        if (unlocked) lock()
+        lock()
     }
 
     fun biometricSupported(): Boolean = biometricVaultKey.isSupported()
@@ -372,9 +672,21 @@ class VaultSession @Inject constructor(
     }
 
     fun prepareBiometricUnlockCipher(): Cipher? {
-        val metadata = synchronized(stateLock) { biometricMetadata } ?: return null
+        val (metadata, capturedEpoch) = synchronized(stateLock) {
+            if (_state.value != LockState.Locked) return null
+            val meta = biometricMetadata ?: return null
+            meta to epoch
+        }
         return try {
-            biometricVaultKey.prepareDecryptCipher(metadata.alias, metadata.iv)
+            val cipher = biometricVaultKey.prepareDecryptCipher(metadata.alias, metadata.iv)
+            synchronized(stateLock) {
+                if (_state.value == LockState.Locked && epoch == capturedEpoch) {
+                    biometricUnlockEpoch = capturedEpoch
+                    cipher
+                } else {
+                    null
+                }
+            }
         } catch (error: KeyPermanentlyInvalidatedException) {
             null
         } catch (error: GeneralSecurityException) {
@@ -384,7 +696,7 @@ class VaultSession @Inject constructor(
         }
     }
 
-    suspend fun enableBiometric(cipher: Cipher): Boolean = withContext(Dispatchers.Default) {
+    suspend fun enableBiometric(cipher: Cipher): Boolean = withContext(defaultDispatcher) {
         if (!synchronized(stateLock) { _state.value == LockState.Unlocked }) {
             return@withContext false
         }
@@ -424,11 +736,22 @@ class VaultSession @Inject constructor(
     }
 
     suspend fun unlockWithBiometric(cipher: Cipher): VaultOutcome =
-        withContext(Dispatchers.Default) {
+        withContext(defaultDispatcher) {
             transitionMutex.withLock {
                 val startEpoch = synchronized(stateLock) {
                     if (_state.value == LockState.Unlocked) {
                         return@withLock VaultOutcome.Success
+                    }
+                    if (_state.value != LockState.Locked) {
+                        return@withLock VaultOutcome.Failure(VaultError.INVALID_VAULT)
+                    }
+                    val captured = biometricUnlockEpoch
+                    biometricUnlockEpoch = null
+                    if (captured == null ||
+                        captured != epoch ||
+                        !isAttemptStillValidLocked(epoch)
+                    ) {
+                        return@withLock VaultOutcome.Failure(VaultError.LOCKED)
                     }
                     epoch
                 }
@@ -443,8 +766,10 @@ class VaultSession @Inject constructor(
                     if (openAndInstall(dek, startEpoch)) {
                         VaultOutcome.Success
                     } else {
-                        VaultOutcome.Failure(VaultError.STORAGE)
+                        VaultOutcome.Failure(VaultError.LOCKED)
                     }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (error: Throwable) {
                     VaultOutcome.Failure(VaultError.STORAGE)
                 } finally {
@@ -453,7 +778,7 @@ class VaultSession @Inject constructor(
             }
         }
 
-    suspend fun disableBiometric() = withContext(Dispatchers.IO) {
+    suspend fun disableBiometric() = withContext(ioDispatcher) {
         runCatching { biometricVaultKey.deleteAllKeys() }
         runCatching { metadataStore.clearBiometricMetadata() }
         synchronized(stateLock) {
@@ -463,57 +788,178 @@ class VaultSession @Inject constructor(
         runCatching { settingsRepository.setBiometricEnabled(false) }
     }
 
-    suspend fun wipeAllData(): Boolean = withContext(Dispatchers.IO) {
+    /**
+     * Launches a confirmed wipe on the session's own scope so it runs to
+     * completion even after the Settings UI unmounts.
+     */
+    fun startWipe() {
+        ioScope.launch { wipeAllData() }
+    }
+
+    suspend fun wipeAllData(): Boolean = withContext(NonCancellable + ioDispatcher) {
         transitionMutex.withLock {
-            val pendingTeardown = synchronized(stateLock) {
-                epoch++
-                cancelScheduledWorkLocked()
-                externalFlowDepth = 0
-                backgroundedAt = null
-                _state.value = LockState.Locked
-                teardown
-            }
-            pendingTeardown?.await()
-            runCatching { databaseProvider.close() }
-            keyStore.clear()
-            val metadataCleared = runCatching { metadataStore.clearAll() }.isSuccess
-            runCatching { biometricVaultKey.deleteAllKeys() }
-            databaseProvider.deleteDatabaseFiles()
-            databaseProvider.deleteCache()
-            synchronized(stateLock) {
-                lastMetadata = null
-                biometricMetadata = null
-                pendingBiometricAlias = null
-                _state.value = if (metadataCleared) LockState.NoVault else LockState.Locked
-            }
-            metadataCleared
+            executeWipeLocked()
         }
+    }
+
+    private suspend fun executeWipeLocked(): Boolean = withContext(NonCancellable + ioDispatcher) {
+        val pendingTeardown = synchronized(stateLock) {
+            epoch++
+            biometricUnlockEpoch = null
+            cancelScheduledWorkLocked()
+            externalFlowDepth = 0
+            backgroundedAt = null
+            pendingFlushes.clear()
+            closingUnlockEpoch = null
+            _interruptedSaveNotice.value = false
+            _state.value = LockState.Wiping
+            teardown
+        }
+        pendingTeardown?.await()
+
+        val markerReady = try {
+            if (!wipeMarkerStore.isWipePending()) {
+                wipeMarkerStore.markWipeStarted()
+            }
+            wipeMarkerStore.isWipePending()
+        } catch (_: Throwable) {
+            false
+        }
+        if (!markerReady) {
+            synchronized(stateLock) {
+                _state.value = LockState.WipeIncomplete(setOf(WipeTarget.MARKER))
+            }
+            return@withContext false
+        }
+
+        val dbClosed = runCatching { databaseProvider.close() }.isSuccess &&
+            !databaseProvider.isOpen()
+        keyStore.clear()
+
+        val failed = mutableSetOf<WipeTarget>()
+        val prefsCleared = runCatching { metadataStore.clearAll() }.isSuccess
+        if (!prefsCleared) failed += WipeTarget.PREFERENCES
+
+        val biometricCleared = runCatching { biometricVaultKey.deleteAllKeys() }.getOrDefault(false)
+        if (!biometricCleared) failed += WipeTarget.BIOMETRIC_KEYS
+
+        val dbDeleted = dbClosed &&
+            runCatching { databaseProvider.deleteDatabaseFiles() }.getOrDefault(false)
+        if (!dbDeleted) failed += WipeTarget.DATABASE
+
+        val cacheDeleted = runCatching { databaseProvider.deleteCache() }.getOrDefault(false)
+        if (!cacheDeleted) failed += WipeTarget.CACHE
+
+        if (failed.isEmpty()) {
+            val markerCleared = runCatching { wipeMarkerStore.clearWipeMarker() }.getOrDefault(false)
+            if (!markerCleared) failed += WipeTarget.MARKER
+        }
+
+        synchronized(stateLock) {
+            if (WipeTarget.PREFERENCES !in failed) {
+                lastMetadata = null
+            }
+            if (WipeTarget.PREFERENCES !in failed && WipeTarget.BIOMETRIC_KEYS !in failed) {
+                biometricMetadata = null
+            }
+            pendingBiometricAlias = null
+            _state.value = if (failed.isEmpty()) {
+                LockState.NoVault
+            } else {
+                LockState.WipeIncomplete(failed.toSet())
+            }
+        }
+        failed.isEmpty()
     }
 
     /**
      * Opens the database, installs the DEK, and publishes [LockState.Unlocked]
-     * in one state-locked step. Returns false if a lock() raced this unlock;
-     * the database is closed again in that case.
+     * in one state-locked step. Returns false if a lock event or expired
+     * background window invalidated [startEpoch]; the database is closed again.
      */
     private suspend fun openAndInstall(dek: ByteArray, startEpoch: Long): Boolean {
-        awaitTeardown()
-        withContext(Dispatchers.IO) { databaseProvider.open(dek) }
-        val accepted = synchronized(stateLock) {
-            if (epoch != startEpoch) {
-                false
-            } else {
-                keyStore.install(dek)
-                backgroundedAt = null
-                autoLockJob?.cancel()
-                autoLockJob = null
-                _state.value = LockState.Unlocked
-                true
+        synchronized(stateLock) { openingAttemptActive = true }
+        var openedInAttempt = false
+        try {
+            awaitTeardown()
+            val validBeforeOpen = synchronized(stateLock) { isAttemptStillValidLocked(startEpoch) }
+            if (!validBeforeOpen) return false
+
+            withContext(ioDispatcher) {
+                databaseProvider.open(dek)
+                openedInAttempt = true
+            }
+
+            val accepted = synchronized(stateLock) {
+                if (!isAttemptStillValidLocked(startEpoch)) {
+                    false
+                } else {
+                    keyStore.install(dek)
+                    unlockEpoch++
+                    val since = backgroundedAt
+                    if (!isForeground && since != null && externalFlowDepth == 0) {
+                        val interval = currentSettings.autoLock
+                        val remaining = (interval.millis - (elapsedRealtime() - since))
+                            .coerceAtLeast(0L)
+                        scheduleAutoLockLocked(interval, remaining)
+                    } else {
+                        backgroundedAt = null
+                        autoLockJob?.cancel()
+                        autoLockJob = null
+                    }
+                    _state.value = LockState.Unlocked
+                    true
+                }
+            }
+            if (!accepted) {
+                withContext(NonCancellable + ioDispatcher) {
+                    runCatching { databaseProvider.close() }
+                }
+            }
+            return accepted
+        } catch (cancelled: CancellationException) {
+            if (synchronized(stateLock) { _state.value != LockState.Unlocked }) {
+                withContext(NonCancellable + ioDispatcher) {
+                    if (openedInAttempt || databaseProvider.isOpen()) {
+                        runCatching { databaseProvider.close() }
+                    }
+                }
+            }
+            throw cancelled
+        } finally {
+            synchronized(stateLock) { openingAttemptActive = false }
+        }
+    }
+
+    private fun isAttemptStillValidLocked(startEpoch: Long): Boolean {
+        if (epoch != startEpoch) return false
+        if (!isForeground && externalFlowDepth == 0) {
+            val interval = currentSettings.autoLock
+            if (interval == AutoLockInterval.IMMEDIATELY ||
+                AutoLockPolicy.shouldLock(interval, backgroundedAt, elapsedRealtime())
+            ) {
+                return false
             }
         }
-        if (!accepted) {
-            withContext(Dispatchers.IO) { databaseProvider.close() }
+        return true
+    }
+
+    private fun scheduleAutoLockLocked(interval: AutoLockInterval, delayMs: Long) {
+        autoLockJob?.cancel()
+        autoLockJob = timerScope.launch {
+            delay(delayMs.coerceAtLeast(0L))
+            val shouldLock = synchronized(stateLock) {
+                (_state.value == LockState.Unlocked || openingAttemptActive) &&
+                    !isForeground &&
+                    externalFlowDepth == 0 &&
+                    AutoLockPolicy.shouldLock(
+                        interval,
+                        backgroundedAt,
+                        elapsedRealtime(),
+                    )
+            }
+            if (shouldLock) lock()
         }
-        return accepted
     }
 
     private suspend fun awaitTeardown() {
@@ -539,5 +985,6 @@ class VaultSession @Inject constructor(
 
     private companion object {
         const val EXTERNAL_FLOW_TIMEOUT_MS = 120_000L
+        const val PENDING_FLUSH_TIMEOUT_MS = 1_500L
     }
 }

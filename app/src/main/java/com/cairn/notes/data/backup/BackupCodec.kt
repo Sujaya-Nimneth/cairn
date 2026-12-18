@@ -7,6 +7,11 @@ import com.cairn.notes.core.crypto.KeyDerivation
 import com.cairn.notes.core.crypto.SecureRandomSource
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 import javax.crypto.AEADBadTagException
@@ -42,10 +47,12 @@ object BackupCodec {
         document: BackupDocument,
         passphrase: CharArray,
         random: SecureRandomSource = DefaultSecureRandomSource(),
+        limits: BackupLimits = BackupLimits.STANDARD,
     ): String {
         require(passphrase.size >= MIN_PASSPHRASE_LENGTH) {
             "Backup passphrase must be at least $MIN_PASSPHRASE_LENGTH characters"
         }
+        val plaintext = encodePlaintext(document, limits).toByteArray(StandardCharsets.UTF_8)
         val salt = KeyDerivation.randomSalt(random)
         val iterations = KeyDerivation.DEFAULT_ITERATIONS
         val key = KeyDerivation.deriveKey(
@@ -54,10 +61,6 @@ object BackupCodec {
             iterations = iterations,
         )
         return try {
-            val plaintext = json.encodeToString(
-                BackupDocument.serializer(),
-                document.copy(format = BackupDocument.FORMAT, version = BackupDocument.VERSION),
-            ).toByteArray(StandardCharsets.UTF_8)
             val blob = try {
                 AesGcmCipher.encrypt(
                     key,
@@ -86,13 +89,49 @@ object BackupCodec {
                 ),
                 ciphertext = Base64.getEncoder().encodeToString(blob),
             )
-            json.encodeToString(EncryptedBackupEnvelope.serializer(), envelope)
+            val encoded = json.encodeToString(EncryptedBackupEnvelope.serializer(), envelope)
+            if (encoded.toByteArray(StandardCharsets.UTF_8).size > limits.maxEncodedFileBytes) {
+                throw BackupSizeLimitException("Encrypted backup exceeds maximum supported size")
+            }
+            encoded
         } finally {
             key.fill(0)
         }
     }
 
-    fun decrypt(envelopeJson: String, passphrase: CharArray): BackupDocument {
+    fun decrypt(
+        envelopeJson: String,
+        passphrase: CharArray,
+        limits: BackupLimits = BackupLimits.STANDARD,
+    ): BackupDocument {
+        if (passphrase.isEmpty()) {
+            throw BackupDecryptionException(IllegalArgumentException("Empty passphrase"))
+        }
+        if (envelopeJson.toByteArray(StandardCharsets.UTF_8).size > limits.maxEncodedFileBytes) {
+            throw BackupSizeLimitException("Encrypted backup exceeds maximum supported size")
+        }
+        val root = parseJsonObject(envelopeJson, "Not a Cairn encrypted backup")
+        val rootFormat = root.requireStringField("format", "Not a Cairn encrypted backup")
+        if (rootFormat == BackupDocument.FORMAT) {
+            throw BackupFormatMismatchException("Selected file is a plaintext Cairn backup")
+        }
+        if (rootFormat != EncryptedBackupEnvelope.FORMAT) {
+            throw BackupFormatException("Unexpected backup format")
+        }
+        val rootVersion = root.requireIntField("version", "Missing or invalid backup version")
+        if (rootVersion != ENVELOPE_VERSION_V1 &&
+            rootVersion != EncryptedBackupEnvelope.VERSION
+        ) {
+            throw BackupVersionException("Unsupported backup version $rootVersion")
+        }
+        if (root["kdf"] !is JsonObject || root["cipher"] !is JsonObject) {
+            throw BackupFormatException("Malformed backup envelope")
+        }
+        val rawCiphertext = root.requireStringField("ciphertext", "Malformed backup envelope")
+        if (rawCiphertext.isBlank()) {
+            throw BackupFormatException("Malformed backup envelope")
+        }
+
         val envelope = try {
             json.decodeFromString(EncryptedBackupEnvelope.serializer(), envelopeJson)
         } catch (error: SerializationException) {
@@ -101,14 +140,6 @@ object BackupCodec {
             throw BackupFormatException("Malformed backup envelope")
         }
 
-        if (envelope.format != EncryptedBackupEnvelope.FORMAT) {
-            throw BackupFormatException("Unexpected backup format")
-        }
-        if (envelope.version != ENVELOPE_VERSION_V1 &&
-            envelope.version != EncryptedBackupEnvelope.VERSION
-        ) {
-            throw BackupVersionException("Unsupported backup version ${envelope.version}")
-        }
         if (envelope.kdf.algorithm != KeyDerivation.ALGORITHM) {
             throw BackupFormatException("Unsupported KDF")
         }
@@ -172,21 +203,10 @@ object BackupCodec {
                 throw BackupFormatException("Malformed ciphertext")
             }
             try {
-                val document = json.decodeFromString(
-                    BackupDocument.serializer(),
-                    plaintext.toString(StandardCharsets.UTF_8),
-                )
-                if (document.format != BackupDocument.FORMAT) {
-                    throw BackupFormatException("Unexpected document format")
+                if (plaintext.size > limits.maxPlaintextJsonBytes) {
+                    throw BackupSizeLimitException("Decrypted backup exceeds maximum supported size")
                 }
-                if (document.version > BackupDocument.VERSION) {
-                    throw BackupVersionException("Unsupported document version ${document.version}")
-                }
-                document
-            } catch (error: SerializationException) {
-                throw BackupFormatException("Backup content is not a Cairn document")
-            } catch (error: IllegalArgumentException) {
-                throw BackupFormatException("Malformed backup content")
+                decodePlaintext(plaintext.toString(StandardCharsets.UTF_8), limits)
             } finally {
                 plaintext.fill(0)
             }
@@ -195,7 +215,39 @@ object BackupCodec {
         }
     }
 
-    fun decodePlaintext(jsonText: String): BackupDocument {
+    fun decodePlaintext(
+        jsonText: String,
+        limits: BackupLimits = BackupLimits.STANDARD,
+    ): BackupDocument {
+        if (jsonText.toByteArray(StandardCharsets.UTF_8).size > limits.maxPlaintextJsonBytes) {
+            throw BackupSizeLimitException("JSON backup exceeds maximum supported size")
+        }
+        val root = parseJsonObject(jsonText, "Not a Cairn JSON backup")
+        val format = root.requireStringField("format", "Not a Cairn JSON backup")
+        if (format == EncryptedBackupEnvelope.FORMAT) {
+            throw BackupFormatMismatchException("Selected file is an encrypted Cairn backup")
+        }
+        if (format != BackupDocument.FORMAT) {
+            throw BackupFormatException("Unexpected document format")
+        }
+        val version = root.requireIntField("version", "Missing or invalid document version")
+        if (version != BackupDocument.VERSION) {
+            throw BackupVersionException("Unsupported document version $version")
+        }
+        val notesArray = root["notes"] as? JsonArray
+            ?: throw BackupFormatException("Backup JSON is missing notes")
+        if (notesArray.any { it !is JsonObject }) {
+            throw BackupFormatException("Backup notes array is malformed")
+        }
+        val labelsElement = root["labels"]
+        if (labelsElement != null) {
+            val labelsArray = labelsElement as? JsonArray
+                ?: throw BackupFormatException("Backup labels array is malformed")
+            if (labelsArray.any { it !is JsonPrimitive || !it.isString }) {
+                throw BackupFormatException("Backup labels array is malformed")
+            }
+        }
+
         val document = try {
             json.decodeFromString(BackupDocument.serializer(), jsonText)
         } catch (error: SerializationException) {
@@ -203,20 +255,66 @@ object BackupCodec {
         } catch (error: IllegalArgumentException) {
             throw BackupFormatException("Malformed JSON backup")
         }
-        if (document.format != BackupDocument.FORMAT) {
-            throw BackupFormatException("Unexpected document format")
+        document.notes.forEach { note ->
+            if (note.type != "TEXT" && note.type != "CHECKLIST") {
+                throw BackupFormatException("Unsupported note type: ${note.type}")
+            }
+            if (note.tint !in 0..9) {
+                throw BackupFormatException("Invalid note tint: ${note.tint}")
+            }
+            if (note.createdAt < 0L || note.updatedAt < 0L) {
+                throw BackupFormatException("Invalid note timestamp")
+            }
         }
-        if (document.version > BackupDocument.VERSION) {
-            throw BackupVersionException("Unsupported document version ${document.version}")
-        }
+        BackupValidator.validateDocument(document, limits)
         return document
     }
 
-    fun encodePlaintext(document: BackupDocument): String = json.encodeToString(
-        BackupDocument.serializer(),
-        document.copy(format = BackupDocument.FORMAT, version = BackupDocument.VERSION),
-    )
+    fun encodePlaintext(
+        document: BackupDocument,
+        limits: BackupLimits = BackupLimits.STANDARD,
+    ): String {
+        BackupValidator.validateDocument(document, limits)
+        val encoded = json.encodeToString(
+            BackupDocument.serializer(),
+            document.copy(format = BackupDocument.FORMAT, version = BackupDocument.VERSION),
+        )
+        if (encoded.toByteArray(StandardCharsets.UTF_8).size > limits.maxPlaintextJsonBytes) {
+            throw BackupSizeLimitException("Backup JSON exceeds maximum supported size")
+        }
+        return encoded
+    }
 
-    fun looksEncrypted(text: String): Boolean =
-        Regex("\"format\"\\s*:\\s*\"${EncryptedBackupEnvelope.FORMAT}\"").containsMatchIn(text)
+    fun looksEncrypted(text: String): Boolean = runCatching {
+        val obj = json.parseToJsonElement(text) as? JsonObject ?: return@runCatching false
+        val fmt = obj["format"] as? JsonPrimitive ?: return@runCatching false
+        fmt.isString && fmt.content == EncryptedBackupEnvelope.FORMAT
+    }.getOrDefault(false)
+
+    private fun parseJsonObject(text: String, invalidMessage: String): JsonObject {
+        val element: JsonElement = try {
+            json.parseToJsonElement(text)
+        } catch (error: SerializationException) {
+            throw BackupFormatException(invalidMessage)
+        } catch (error: IllegalArgumentException) {
+            throw BackupFormatException(invalidMessage)
+        }
+        return element as? JsonObject ?: throw BackupFormatException(invalidMessage)
+    }
+
+    private fun JsonObject.requireStringField(name: String, message: String): String {
+        val primitive = this[name] as? JsonPrimitive ?: throw BackupFormatException(message)
+        if (!primitive.isString) throw BackupFormatException(message)
+        return primitive.content
+    }
+
+    private fun JsonObject.requireIntField(name: String, message: String): Int {
+        val primitive = this[name] as? JsonPrimitive ?: throw BackupFormatException(message)
+        if (primitive.isString) throw BackupFormatException(message)
+        val parsed = primitive.intOrNull
+        if (parsed == null || primitive.content != parsed.toString()) {
+            throw BackupFormatException(message)
+        }
+        return parsed
+    }
 }

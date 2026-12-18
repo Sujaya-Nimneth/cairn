@@ -36,4 +36,14 @@ class MarkdownPreviewTest {
         assertEquals(100, preview.length)
         assertTrue(preview.isNotEmpty())
     }
+
+    @Test
+    fun `bounds work on massive markdown bodies`() {
+        val hugeBody = "# Title\n" + "**word** ".repeat(60_000)
+        val startNanos = System.nanoTime()
+        val preview = MarkdownPreview.render(hugeBody, maxChars = 600)
+        val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000
+        assertEquals(600, preview.length)
+        assertTrue("Expected bounded preview, took ${elapsedMs}ms", elapsedMs < 1_000)
+    }
 }

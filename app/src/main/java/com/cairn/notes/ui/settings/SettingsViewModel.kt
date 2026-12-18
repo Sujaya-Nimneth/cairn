@@ -11,7 +11,9 @@ import com.cairn.notes.domain.model.AutoLockInterval
 import com.cairn.notes.domain.model.DarkMode
 import com.cairn.notes.domain.model.ThemePreset
 import com.cairn.notes.domain.repository.BackupError
+import com.cairn.notes.domain.repository.BackupImportMode
 import com.cairn.notes.domain.repository.BackupRepository
+import com.cairn.notes.domain.repository.ExportResult
 import com.cairn.notes.domain.repository.ImportResult
 import com.cairn.notes.domain.repository.SettingsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -33,21 +35,33 @@ class SettingsViewModel @Inject constructor(
 
     sealed interface Message {
         data object ExportSuccess : Message
+        data object ExportTooLarge : Message
         data object ExportFailed : Message
-        data class ImportSuccess(val notes: Int, val labels: Int) : Message
+        data class ImportSuccess(
+            val inserted: Int,
+            val updated: Int,
+            val skipped: Int,
+            val labels: Int,
+        ) : Message
         data object DecryptFailed : Message
+        data object FormatMismatch : Message
         data object InvalidBackup : Message
         data object UnsupportedVersion : Message
+        data object ImportTooLarge : Message
         data object ImportIo : Message
         data object ImportFailed : Message
         data object FilePickerUnavailable : Message
         data object BiometricFailed : Message
-        data object WipeFailed : Message
         data object PassphraseChanged : Message
         data object PassphraseTooShort : Message
         data object CurrentPassphraseIncorrect : Message
         data object PassphraseChangeFailed : Message
     }
+
+    data class PendingOversizedImport(
+        val uri: Uri,
+        val mode: BackupImportMode,
+    )
 
     data class UiState(
         val settings: AppSettings = AppSettings(),
@@ -56,6 +70,7 @@ class SettingsViewModel @Inject constructor(
         val working: Boolean = false,
         val message: Message? = null,
         val showWipeDialog: Boolean = false,
+        val pendingOversizedImport: PendingOversizedImport? = null,
     )
 
     private val _state = MutableStateFlow(UiState())
@@ -169,16 +184,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             _state.update { it.copy(working = true, message = null) }
             val result = backupRepository.exportEncrypted(uri, passphrase.toCharArray())
-            _state.update {
-                it.copy(
-                    working = false,
-                    message = if (result.isSuccess) {
-                        Message.ExportSuccess
-                    } else {
-                        Message.ExportFailed
-                    },
-                )
-            }
+            _state.update { it.copy(working = false, message = result.toMessage()) }
         }
     }
 
@@ -186,16 +192,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             _state.update { it.copy(working = true, message = null) }
             val result = backupRepository.exportJson(uri)
-            _state.update {
-                it.copy(
-                    working = false,
-                    message = if (result.isSuccess) {
-                        Message.ExportSuccess
-                    } else {
-                        Message.ExportFailed
-                    },
-                )
-            }
+            _state.update { it.copy(working = false, message = result.toMessage()) }
         }
     }
 
@@ -203,33 +200,75 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             _state.update { it.copy(working = true, message = null) }
             val result = backupRepository.exportMarkdownZip(uri)
+            _state.update { it.copy(working = false, message = result.toMessage()) }
+        }
+    }
+
+    fun importEncrypted(uri: Uri, passphrase: String, allowOversizedRecovery: Boolean = false) {
+        viewModelScope.launch {
+            _state.update { it.copy(working = true, message = null, pendingOversizedImport = null) }
+            val result = backupRepository.importBackup(
+                uri = uri,
+                mode = BackupImportMode.ENCRYPTED,
+                passphrase = passphrase.toCharArray(),
+                allowOversizedRecovery = allowOversizedRecovery,
+            )
+            val oversized = !allowOversizedRecovery &&
+                result is ImportResult.Failure &&
+                result.error == BackupError.SIZE_LIMIT_EXCEEDED
             _state.update {
                 it.copy(
                     working = false,
-                    message = if (result.isSuccess) {
-                        Message.ExportSuccess
+                    message = result.toMessage(),
+                    pendingOversizedImport = if (oversized) {
+                        PendingOversizedImport(uri, BackupImportMode.ENCRYPTED)
                     } else {
-                        Message.ExportFailed
+                        null
                     },
                 )
             }
         }
     }
 
-    fun importEncrypted(uri: Uri, passphrase: String) {
+    fun importPlaintext(uri: Uri, allowOversizedRecovery: Boolean = false) {
         viewModelScope.launch {
-            _state.update { it.copy(working = true, message = null) }
-            val result = backupRepository.importBackup(uri, passphrase.toCharArray())
-            _state.update { it.copy(working = false, message = result.toMessage()) }
+            _state.update { it.copy(working = true, message = null, pendingOversizedImport = null) }
+            val result = backupRepository.importBackup(
+                uri = uri,
+                mode = BackupImportMode.PLAINTEXT,
+                passphrase = null,
+                allowOversizedRecovery = allowOversizedRecovery,
+            )
+            val oversized = !allowOversizedRecovery &&
+                result is ImportResult.Failure &&
+                result.error == BackupError.SIZE_LIMIT_EXCEEDED
+            _state.update {
+                it.copy(
+                    working = false,
+                    message = result.toMessage(),
+                    pendingOversizedImport = if (oversized) {
+                        PendingOversizedImport(uri, BackupImportMode.PLAINTEXT)
+                    } else {
+                        null
+                    },
+                )
+            }
         }
     }
 
-    fun importPlaintext(uri: Uri) {
-        viewModelScope.launch {
-            _state.update { it.copy(working = true, message = null) }
-            val result = backupRepository.importBackup(uri, passphrase = null)
-            _state.update { it.copy(working = false, message = result.toMessage()) }
+    fun confirmOversizedRecovery(passphrase: String?) {
+        val pending = _state.value.pendingOversizedImport ?: return
+        _state.update { it.copy(pendingOversizedImport = null) }
+        when (pending.mode) {
+            BackupImportMode.ENCRYPTED ->
+                importEncrypted(pending.uri, passphrase.orEmpty(), allowOversizedRecovery = true)
+            BackupImportMode.PLAINTEXT ->
+                importPlaintext(pending.uri, allowOversizedRecovery = true)
         }
+    }
+
+    fun dismissOversizedRecovery() {
+        _state.update { it.copy(pendingOversizedImport = null) }
     }
 
     fun requestWipe() {
@@ -243,24 +282,29 @@ class SettingsViewModel @Inject constructor(
     fun wipe(confirmation: String) {
         if (confirmation != "WIPE") return
         _state.update { it.copy(showWipeDialog = false, working = true, message = null) }
-        viewModelScope.launch {
-            val success = vaultSession.wipeAllData()
-            if (!success) {
-                _state.update { it.copy(working = false, message = Message.WipeFailed) }
-            }
-        }
+        vaultSession.startWipe()
     }
 
     fun clearMessage() {
         _state.update { it.copy(message = null) }
     }
 
+    private fun ExportResult.toMessage(): Message = when (this) {
+        ExportResult.Success -> Message.ExportSuccess
+        is ExportResult.Failure -> when (error) {
+            BackupError.SIZE_LIMIT_EXCEEDED -> Message.ExportTooLarge
+            else -> Message.ExportFailed
+        }
+    }
+
     private fun ImportResult.toMessage(): Message = when (this) {
-        is ImportResult.Success -> Message.ImportSuccess(notes, labels)
+        is ImportResult.Success -> Message.ImportSuccess(inserted, updated, skipped, labels)
         is ImportResult.Failure -> when (error) {
             BackupError.DECRYPTION_FAILED -> Message.DecryptFailed
+            BackupError.FORMAT_MISMATCH -> Message.FormatMismatch
             BackupError.INVALID_FORMAT -> Message.InvalidBackup
             BackupError.UNSUPPORTED_VERSION -> Message.UnsupportedVersion
+            BackupError.SIZE_LIMIT_EXCEEDED -> Message.ImportTooLarge
             BackupError.IO -> Message.ImportIo
             BackupError.UNREADABLE -> Message.ImportFailed
         }

@@ -10,14 +10,17 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.cairn.notes.core.crypto.VaultCrypto
 import com.cairn.notes.domain.model.AppSettings
 import com.cairn.notes.domain.model.AutoLockInterval
 import com.cairn.notes.domain.model.BiometricMetadata
 import com.cairn.notes.domain.model.DarkMode
 import com.cairn.notes.domain.model.ThemePreset
 import com.cairn.notes.domain.model.VaultMetadata
+import com.cairn.notes.domain.model.VaultMetadataLoadResult
 import com.cairn.notes.domain.repository.SettingsRepository
 import com.cairn.notes.domain.repository.VaultMetadataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
@@ -64,15 +67,44 @@ class SettingsDataStore @Inject constructor(
         dataStore.edit { it[Keys.BIOMETRIC_ENABLED] = enabled }
     }
 
-    override suspend fun loadVaultMetadata(): VaultMetadata? {
-        val prefs = dataStore.data.first()
-        val salt = prefs[Keys.VAULT_SALT]?.decode() ?: return null
-        val wrapped = prefs[Keys.VAULT_WRAPPED_DEK]?.decode() ?: return null
-        val iterations = prefs[Keys.VAULT_ITERATIONS] ?: return null
-        val version = prefs[Keys.VAULT_VERSION] ?: return null
-        val kdf = prefs[Keys.VAULT_KDF] ?: return null
+    override suspend fun loadVaultMetadataState(): VaultMetadataLoadResult {
+        val prefs = try {
+            dataStore.data.first()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            return VaultMetadataLoadResult.Unreadable(error)
+        }
+
+        val vaultKeysPresent = VAULT_KEYS.any { it in prefs }
+        if (!vaultKeysPresent) {
+            return VaultMetadataLoadResult.Missing
+        }
+
+        val rawSalt = prefs[Keys.VAULT_SALT]
+            ?: return VaultMetadataLoadResult.Incomplete("Missing vault salt")
+        val rawWrapped = prefs[Keys.VAULT_WRAPPED_DEK]
+            ?: return VaultMetadataLoadResult.Incomplete("Missing wrapped vault key")
+        val iterations = prefs[Keys.VAULT_ITERATIONS]
+            ?: return VaultMetadataLoadResult.Incomplete("Missing KDF iteration count")
+        val version = prefs[Keys.VAULT_VERSION]
+            ?: return VaultMetadataLoadResult.Incomplete("Missing vault version")
+        val kdf = prefs[Keys.VAULT_KDF]
+            ?: return VaultMetadataLoadResult.Incomplete("Missing KDF algorithm")
         val createdAt = prefs[Keys.VAULT_CREATED_AT] ?: 0L
-        return VaultMetadata(
+
+        val salt = try {
+            rawSalt.decode()
+        } catch (error: IllegalArgumentException) {
+            return VaultMetadataLoadResult.Incomplete("Invalid vault salt encoding")
+        }
+        val wrapped = try {
+            rawWrapped.decode()
+        } catch (error: IllegalArgumentException) {
+            return VaultMetadataLoadResult.Incomplete("Invalid wrapped vault key encoding")
+        }
+
+        val metadata = VaultMetadata(
             version = version,
             kdfAlgorithm = kdf,
             iterations = iterations,
@@ -80,6 +112,30 @@ class SettingsDataStore @Inject constructor(
             wrappedDek = wrapped,
             createdAt = createdAt,
         )
+        return try {
+            VaultCrypto.validate(metadata)
+            VaultMetadataLoadResult.Valid(metadata)
+        } catch (error: IllegalArgumentException) {
+            VaultMetadataLoadResult.Incomplete(error.message ?: "Invalid vault metadata")
+        }
+    }
+
+    override suspend fun saveVaultMetadataIfAbsent(metadata: VaultMetadata): Boolean {
+        var written = false
+        dataStore.edit { prefs ->
+            if (VAULT_KEYS.any { it in prefs }) {
+                written = false
+                return@edit
+            }
+            prefs[Keys.VAULT_VERSION] = metadata.version
+            prefs[Keys.VAULT_KDF] = metadata.kdfAlgorithm
+            prefs[Keys.VAULT_ITERATIONS] = metadata.iterations
+            prefs[Keys.VAULT_SALT] = metadata.salt.encode()
+            prefs[Keys.VAULT_WRAPPED_DEK] = metadata.wrappedDek.encode()
+            prefs[Keys.VAULT_CREATED_AT] = metadata.createdAt
+            written = true
+        }
+        return written
     }
 
     override suspend fun saveVaultMetadata(metadata: VaultMetadata) {
@@ -93,11 +149,43 @@ class SettingsDataStore @Inject constructor(
         }
     }
 
+    override suspend fun clearVaultMetadataIfMatches(metadata: VaultMetadata): Boolean {
+        var cleared = false
+        dataStore.edit { prefs ->
+            val matches = prefs[Keys.VAULT_VERSION] == metadata.version &&
+                prefs[Keys.VAULT_KDF] == metadata.kdfAlgorithm &&
+                prefs[Keys.VAULT_ITERATIONS] == metadata.iterations &&
+                prefs[Keys.VAULT_SALT] == metadata.salt.encode() &&
+                prefs[Keys.VAULT_WRAPPED_DEK] == metadata.wrappedDek.encode()
+            if (!matches) {
+                cleared = false
+                return@edit
+            }
+            VAULT_KEYS.forEach { prefs.remove(it) }
+            cleared = true
+        }
+        return cleared
+    }
+
     override suspend fun loadBiometricMetadata(): BiometricMetadata? {
-        val prefs = dataStore.data.first()
+        val prefs = try {
+            dataStore.data.first()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            return null
+        }
         val alias = prefs[Keys.BIOMETRIC_ALIAS] ?: return null
-        val iv = prefs[Keys.BIOMETRIC_IV]?.decode() ?: return null
-        val wrapped = prefs[Keys.BIOMETRIC_WRAPPED_DEK]?.decode() ?: return null
+        val iv = try {
+            prefs[Keys.BIOMETRIC_IV]?.decode() ?: return null
+        } catch (error: IllegalArgumentException) {
+            return null
+        }
+        val wrapped = try {
+            prefs[Keys.BIOMETRIC_WRAPPED_DEK]?.decode() ?: return null
+        } catch (error: IllegalArgumentException) {
+            return null
+        }
         return BiometricMetadata(alias = alias, iv = iv, wrappedDek = wrapped)
     }
 
@@ -120,7 +208,10 @@ class SettingsDataStore @Inject constructor(
     }
 
     override suspend fun clearAll() {
-        dataStore.edit { it.clear() }
+        val remaining = dataStore.edit { it.clear() }
+        if (remaining.asMap().isNotEmpty()) {
+            throw IOException("Preferences were not completely cleared")
+        }
     }
 
     private fun Preferences.toAppSettings(): AppSettings = AppSettings(
@@ -154,6 +245,17 @@ class SettingsDataStore @Inject constructor(
         val BIOMETRIC_ALIAS = stringPreferencesKey("biometric_alias")
         val BIOMETRIC_IV = stringPreferencesKey("biometric_iv")
         val BIOMETRIC_WRAPPED_DEK = stringPreferencesKey("biometric_wrapped_dek")
+    }
+
+    private companion object {
+        val VAULT_KEYS = listOf(
+            Keys.VAULT_VERSION,
+            Keys.VAULT_KDF,
+            Keys.VAULT_ITERATIONS,
+            Keys.VAULT_SALT,
+            Keys.VAULT_WRAPPED_DEK,
+            Keys.VAULT_CREATED_AT,
+        )
     }
 }
 

@@ -13,6 +13,7 @@ import com.cairn.notes.domain.model.NoteTint
 import com.cairn.notes.domain.model.ThemePreset
 import com.cairn.notes.domain.model.BiometricMetadata
 import com.cairn.notes.domain.model.VaultMetadata
+import com.cairn.notes.domain.model.VaultMetadataLoadResult
 import kotlinx.coroutines.flow.Flow
 
 interface NotesRepository {
@@ -56,8 +57,10 @@ interface SettingsRepository {
 
 /** Persistence for wrapped key material. Never stores plaintext keys. */
 interface VaultMetadataStore {
-    suspend fun loadVaultMetadata(): VaultMetadata?
+    suspend fun loadVaultMetadataState(): VaultMetadataLoadResult
+    suspend fun saveVaultMetadataIfAbsent(metadata: VaultMetadata): Boolean
     suspend fun saveVaultMetadata(metadata: VaultMetadata)
+    suspend fun clearVaultMetadataIfMatches(metadata: VaultMetadata): Boolean
     suspend fun loadBiometricMetadata(): BiometricMetadata?
     suspend fun saveBiometricMetadata(metadata: BiometricMetadata)
     suspend fun clearBiometricMetadata()
@@ -67,19 +70,44 @@ interface VaultMetadataStore {
 enum class BackupError {
     UNREADABLE,
     INVALID_FORMAT,
+    FORMAT_MISMATCH,
     DECRYPTION_FAILED,
     UNSUPPORTED_VERSION,
+    SIZE_LIMIT_EXCEEDED,
     IO,
 }
 
+enum class BackupImportMode {
+    ENCRYPTED,
+    PLAINTEXT,
+}
+
+sealed interface ExportResult {
+    data object Success : ExportResult
+    data class Failure(val error: BackupError) : ExportResult
+}
+
 sealed interface ImportResult {
-    data class Success(val notes: Int, val labels: Int) : ImportResult
+    data class Success(
+        val inserted: Int,
+        val updated: Int,
+        val skipped: Int,
+        val labels: Int,
+    ) : ImportResult {
+        val notes: Int get() = inserted + updated
+    }
+
     data class Failure(val error: BackupError) : ImportResult
 }
 
 interface BackupRepository {
-    suspend fun exportEncrypted(uri: Uri, passphrase: CharArray): Result<Unit>
-    suspend fun exportJson(uri: Uri): Result<Unit>
-    suspend fun exportMarkdownZip(uri: Uri): Result<Unit>
-    suspend fun importBackup(uri: Uri, passphrase: CharArray?): ImportResult
+    suspend fun exportEncrypted(uri: Uri, passphrase: CharArray): ExportResult
+    suspend fun exportJson(uri: Uri): ExportResult
+    suspend fun exportMarkdownZip(uri: Uri): ExportResult
+    suspend fun importBackup(
+        uri: Uri,
+        mode: BackupImportMode,
+        passphrase: CharArray?,
+        allowOversizedRecovery: Boolean = false,
+    ): ImportResult
 }

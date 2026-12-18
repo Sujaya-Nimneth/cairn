@@ -120,11 +120,11 @@ class NotesRepositoryImpl @Inject constructor(
         val items = note.checklist.map { it.toDomain() }
         val newItem = com.cairn.notes.domain.model.ChecklistItem(
             text = text.trim(),
-            sortOrder = items.size,
         )
+        val ordered = NoteOrdering.insertUnchecked(items, newItem)
         dao.replaceChecklist(
             noteId,
-            (items + newItem).mapIndexed { index, item -> item.toEntity(noteId, index) },
+            ordered.map { it.toEntity(noteId) },
         )
         dao.touch(noteId, System.currentTimeMillis())
     }

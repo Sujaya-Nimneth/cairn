@@ -135,6 +135,31 @@ class VaultCryptoTest {
     }
 
     @Test
+    fun `excessive iteration counts and unsupported versions are rejected`() {
+        val created = VaultCrypto.create(passphrase.copyOf(), random)
+        try {
+            val excessive = created.metadata.copy(iterations = VaultCrypto.MAX_ITERATIONS + 1)
+            assertThrows(IllegalArgumentException::class.java) {
+                VaultCrypto.unlock(passphrase.copyOf(), excessive)
+            }
+
+            val badVersion = created.metadata.copy(version = 99)
+            assertThrows(IllegalArgumentException::class.java) {
+                VaultCrypto.unlock(passphrase.copyOf(), badVersion)
+            }
+
+            val badBlobVersion = created.metadata.copy(
+                wrappedDek = created.metadata.wrappedDek.copyOf().also { it[0] = 9 },
+            )
+            assertThrows(IllegalArgumentException::class.java) {
+                VaultCrypto.unlock(passphrase.copyOf(), badBlobVersion)
+            }
+        } finally {
+            created.dek.fill(0)
+        }
+    }
+
+    @Test
     fun `salt is unique per vault`() {
         val first = VaultCrypto.create(passphrase.copyOf(), random)
         val second = VaultCrypto.create(passphrase.copyOf(), random)
