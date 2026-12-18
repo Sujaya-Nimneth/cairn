@@ -23,6 +23,7 @@ import androidx.compose.ui.text.style.TextAlign
 import com.cairn.notes.R
 import com.cairn.notes.core.session.LockState
 import com.cairn.notes.core.session.VaultStorageError
+import com.cairn.notes.core.session.WipeTarget
 import com.cairn.notes.ui.design.astryx.component.AstryxButton
 import com.cairn.notes.ui.design.astryx.component.AstryxButtonVariant
 import com.cairn.notes.ui.design.astryx.component.AstryxStatusDot
@@ -36,15 +37,95 @@ import com.cairn.notes.ui.vault.VaultLockScreen
 fun CairnRoot(
     lockState: LockState,
     onRetryInit: () -> Unit = {},
+    onRetryWipe: () -> Unit = {},
 ) {
     when (lockState) {
-        LockState.Initializing -> InitializingScreen()
+        LockState.Initializing -> StatusProgressScreen(stringResource(R.string.vault_initializing))
+        LockState.Wiping -> StatusProgressScreen(stringResource(R.string.vault_wiping))
+        is LockState.WipeIncomplete -> WipeIncompleteScreen(
+            failedTargets = lockState.failedTargets,
+            onRetry = onRetryWipe,
+        )
         is LockState.StorageError -> VaultStorageErrorScreen(
             reason = lockState.reason,
             onRetry = onRetryInit,
         )
         LockState.NoVault, LockState.Locked -> VaultLockScreen()
         LockState.Unlocked -> CairnNavHost()
+    }
+}
+
+@Composable
+private fun WipeIncompleteScreen(
+    failedTargets: Set<WipeTarget>,
+    onRetry: () -> Unit,
+) {
+    val colors = AstryxTheme.colors
+    val spacing = AstryxTheme.spacing
+    val sizing = AstryxTheme.sizing
+    val typography = AstryxTheme.typography
+
+    val targetNames = failedTargets
+        .sortedBy { it.ordinal }
+        .map { target ->
+            when (target) {
+                WipeTarget.PREFERENCES -> stringResource(R.string.wipe_target_preferences)
+                WipeTarget.BIOMETRIC_KEYS -> stringResource(R.string.wipe_target_biometric)
+                WipeTarget.DATABASE -> stringResource(R.string.wipe_target_database)
+                WipeTarget.CACHE -> stringResource(R.string.wipe_target_cache)
+                WipeTarget.MARKER -> stringResource(R.string.wipe_target_marker)
+            }
+        }
+        .joinToString(", ")
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.backgroundBody)
+            .systemBarsPadding(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = sizing.authMaxWidth)
+                .fillMaxWidth()
+                .padding(horizontal = spacing.space6, vertical = spacing.space8),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(spacing.space4),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(sizing.fab)
+                    .background(colors.errorMuted, AstryxTheme.shapes.full),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.WarningAmber,
+                    contentDescription = null,
+                    tint = colors.error,
+                    modifier = Modifier.size(sizing.iconLg),
+                )
+            }
+            Text(
+                text = stringResource(R.string.vault_wipe_incomplete_title),
+                style = typography.heading2,
+                color = colors.textPrimary,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = stringResource(R.string.vault_wipe_incomplete_message, targetNames),
+                style = typography.body,
+                color = colors.textSecondary,
+                textAlign = TextAlign.Center,
+            )
+            AstryxButton(
+                label = stringResource(R.string.common_retry),
+                onClick = onRetry,
+                modifier = Modifier.fillMaxWidth(),
+                variant = AstryxButtonVariant.DESTRUCTIVE,
+                size = AstryxControlSize.LARGE,
+            )
+        }
     }
 }
 
@@ -121,7 +202,7 @@ private fun VaultStorageErrorScreen(
 }
 
 @Composable
-private fun InitializingScreen() {
+private fun StatusProgressScreen(message: String) {
     val colors = AstryxTheme.colors
     val spacing = AstryxTheme.spacing
     val typography = AstryxTheme.typography
@@ -140,7 +221,7 @@ private fun InitializingScreen() {
                 modifier = Modifier.padding(spacing.space2),
             )
             Text(
-                text = stringResource(R.string.vault_initializing),
+                text = message,
                 style = typography.body,
                 color = colors.textSecondary,
             )

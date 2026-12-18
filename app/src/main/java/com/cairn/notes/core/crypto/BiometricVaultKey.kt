@@ -40,11 +40,11 @@ interface BiometricVaultKey {
     fun wrapDek(cipher: Cipher, dek: ByteArray, alias: String): BiometricMetadata
     fun unwrapDek(cipher: Cipher, metadata: BiometricMetadata): ByteArray
     fun deleteKey(alias: String)
-    fun deleteAllKeys()
+    fun deleteAllKeys(): Boolean
 }
 
 class AndroidBiometricVaultKey @Inject constructor(
-    @ApplicationContext private val context: Context,
+    @param:ApplicationContext private val context: Context,
 ) : BiometricVaultKey {
 
     companion object {
@@ -118,10 +118,21 @@ class AndroidBiometricVaultKey @Inject constructor(
         }
     }
 
-    override fun deleteAllKeys() {
+    override fun deleteAllKeys(): Boolean {
+        var allDeleted = true
         KNOWN_ALIASES.forEach { alias ->
-            if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
+            try {
+                if (keyStore.containsAlias(alias)) {
+                    keyStore.deleteEntry(alias)
+                }
+                if (keyStore.containsAlias(alias)) {
+                    allDeleted = false
+                }
+            } catch (_: Throwable) {
+                allDeleted = false
+            }
         }
+        return allDeleted
     }
 
     private fun createKey(alias: String) {

@@ -18,8 +18,8 @@ interface VaultDatabaseProvider {
     fun close()
     fun isOpen(): Boolean
     fun hasDatabaseFiles(): Boolean
-    fun deleteDatabaseFiles()
-    fun deleteCache()
+    fun deleteDatabaseFiles(): Boolean
+    fun deleteCache(): Boolean
 }
 
 /**
@@ -97,19 +97,24 @@ class DatabaseProvider @Inject constructor(
         ).any { it.exists() }
     }
 
-    override fun deleteDatabaseFiles() {
+    override fun deleteDatabaseFiles(): Boolean {
         val database = context.getDatabasePath(CairnDatabase.NAME)
-        listOf(
+        val targets = listOf(
             database,
             File("${database.path}-wal"),
             File("${database.path}-shm"),
             File("${database.path}-journal"),
-        ).forEach { file ->
+        )
+        targets.forEach { file ->
             if (file.exists()) file.delete()
         }
+        return targets.none { it.exists() }
     }
 
-    override fun deleteCache() {
-        context.cacheDir?.deleteRecursively()
+    override fun deleteCache(): Boolean {
+        val cache = context.cacheDir ?: return true
+        if (!cache.exists()) return true
+        cache.listFiles()?.forEach { child -> child.deleteRecursively() }
+        return cache.listFiles().isNullOrEmpty()
     }
 }

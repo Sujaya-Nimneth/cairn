@@ -42,7 +42,6 @@ class SettingsViewModel @Inject constructor(
         data object ImportFailed : Message
         data object FilePickerUnavailable : Message
         data object BiometricFailed : Message
-        data object WipeFailed : Message
         data object PassphraseChanged : Message
         data object PassphraseTooShort : Message
         data object CurrentPassphraseIncorrect : Message
@@ -243,12 +242,7 @@ class SettingsViewModel @Inject constructor(
     fun wipe(confirmation: String) {
         if (confirmation != "WIPE") return
         _state.update { it.copy(showWipeDialog = false, working = true, message = null) }
-        viewModelScope.launch {
-            val success = vaultSession.wipeAllData()
-            if (!success) {
-                _state.update { it.copy(working = false, message = Message.WipeFailed) }
-            }
-        }
+        vaultSession.startWipe()
     }
 
     fun clearMessage() {

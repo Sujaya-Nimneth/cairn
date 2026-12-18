@@ -1024,7 +1024,6 @@ private fun SettingsViewModel.Message.text(): String = when (this) {
     SettingsViewModel.Message.ImportFailed -> stringResource(R.string.settings_import_failed)
     SettingsViewModel.Message.FilePickerUnavailable -> stringResource(R.string.settings_file_picker_unavailable)
     SettingsViewModel.Message.BiometricFailed -> stringResource(R.string.vault_error_biometric)
-    SettingsViewModel.Message.WipeFailed -> stringResource(R.string.settings_wipe_failed)
     SettingsViewModel.Message.PassphraseChanged ->
         stringResource(R.string.settings_change_passphrase_success)
     SettingsViewModel.Message.PassphraseTooShort -> stringResource(R.string.vault_error_too_short)

@@ -516,12 +516,135 @@ class VaultSessionTest {
         assertFalse(keyStore.isUnlocked())
     }
 
+    @Test
+    fun `wipe verifies every target and retries incomplete cleanup cleanly`() = runTest {
+        val metadataStore = FakeMetadataStore()
+        val db = FakeDatabaseProvider()
+        val keyStore = VaultKeyStore()
+        val biometric = FakeBiometricVaultKey()
+        val markerStore = FakeWipeMarkerStore()
+        val session = newSession(
+            metadataStore = metadataStore,
+            db = db,
+            keyStore = keyStore,
+            biometric = biometric,
+            wipeMarkerStore = markerStore,
+        )
+        session.initialize()
+        assertEquals(VaultOutcome.Success, session.createVault(passphrase.copyOf()))
+        val bioCipher = requireNotNull(session.prepareBiometricEnrollmentCipher())
+        assertTrue(session.enableBiometric(bioCipher))
+
+        // Failure in Keystore alias deletion leaves WipeIncomplete and preserves marker.
+        biometric.failDeleteAllKeys = true
+        assertFalse(session.wipeAllData())
+        assertEquals(
+            LockState.WipeIncomplete(setOf(WipeTarget.BIOMETRIC_KEYS)),
+            session.state.value,
+        )
+        assertTrue(markerStore.isWipePending())
+        assertFalse(db.isOpen())
+        assertFalse(keyStore.isUnlocked())
+        assertFalse(db.hasDatabaseFiles())
+
+        // Cannot create a new vault while wipe is incomplete.
+        val blockedCreate = session.createVault("another long passphrase".toCharArray())
+        assertTrue(blockedCreate is VaultOutcome.Failure && blockedCreate.error == VaultError.INVALID_VAULT)
+
+        // Retrying succeeds once Keystore deletion works; already-absent targets stay complete.
+        biometric.failDeleteAllKeys = false
+        assertTrue(session.wipeAllData())
+        assertEquals(LockState.NoVault, session.state.value)
+        assertFalse(markerStore.isWipePending())
+        assertFalse(biometric.hasKey(FakeBiometricVaultKey.ALIAS_V1))
+        assertFalse(biometric.hasKey(FakeBiometricVaultKey.ALIAS_V2))
+
+        // A fresh vault can be created, locked, and reopened after wipe.
+        val freshPassphrase = "fresh passphrase 123".toCharArray()
+        assertEquals(VaultOutcome.Success, session.createVault(freshPassphrase.copyOf()))
+        session.lock()
+        session.awaitTeardownForTest()
+        assertEquals(VaultOutcome.Success, session.unlock(freshPassphrase))
+    }
+
+    @Test
+    fun `wipe reports failures in preferences, database, cache, and marker independently`() =
+        runTest {
+            val metadataStore = FakeMetadataStore().apply { failClearAll = IOException("prefs locked") }
+            val db = FakeDatabaseProvider().apply {
+                failDeleteDatabase = true
+                failDeleteCache = true
+            }
+            val markerStore = FakeWipeMarkerStore()
+            val session = newSession(
+                metadataStore = metadataStore,
+                db = db,
+                wipeMarkerStore = markerStore,
+            )
+            session.initialize()
+            assertEquals(VaultOutcome.Success, session.createVault(passphrase.copyOf()))
+
+            assertFalse(session.wipeAllData())
+            assertEquals(
+                LockState.WipeIncomplete(
+                    setOf(WipeTarget.PREFERENCES, WipeTarget.DATABASE, WipeTarget.CACHE),
+                ),
+                session.state.value,
+            )
+            assertTrue(markerStore.isWipePending())
+
+            metadataStore.failClearAll = null
+            db.failDeleteDatabase = false
+            db.failDeleteCache = false
+            markerStore.failClear = true
+            assertFalse(session.wipeAllData())
+            assertEquals(LockState.WipeIncomplete(setOf(WipeTarget.MARKER)), session.state.value)
+
+            markerStore.failClear = false
+            assertTrue(session.wipeAllData())
+            assertEquals(LockState.NoVault, session.state.value)
+            assertFalse(markerStore.isWipePending())
+        }
+
+    @Test
+    fun `interrupted wipe resumes automatically on next startup`() = runTest {
+        val metadataStore = FakeMetadataStore()
+        val db = FakeDatabaseProvider()
+        val biometric = FakeBiometricVaultKey()
+        val markerStore = FakeWipeMarkerStore()
+
+        val initialSession = newSession(
+            metadataStore = metadataStore,
+            db = db,
+            biometric = biometric,
+            wipeMarkerStore = markerStore,
+        )
+        initialSession.initialize()
+        assertEquals(VaultOutcome.Success, initialSession.createVault(passphrase.copyOf()))
+        // Simulate process death mid-wipe (marker exists, leftover data still present).
+        markerStore.markWipeStarted()
+
+        val restartedSession = newSession(
+            metadataStore = metadataStore,
+            db = db,
+            biometric = biometric,
+            wipeMarkerStore = markerStore,
+        )
+        restartedSession.initialize()
+
+        assertEquals(LockState.NoVault, restartedSession.state.value)
+        assertFalse(markerStore.isWipePending())
+        assertFalse(db.hasDatabaseFiles())
+        assertEquals(null, metadataStore.vault)
+    }
+
     private fun newSession(
         metadataStore: FakeMetadataStore = FakeMetadataStore(),
         settings: FakeSettingsRepository = FakeSettingsRepository(),
         db: FakeDatabaseProvider = FakeDatabaseProvider(),
         keyStore: VaultKeyStore = VaultKeyStore(),
         biometric: FakeBiometricVaultKey = FakeBiometricVaultKey(),
+        wipeMarkerStore: FakeWipeMarkerStore = FakeWipeMarkerStore(),
         elapsedRealtime: () -> Long = { 0L },
         externalFlowTimeoutMs: Long = 120_000L,
         timerDispatcher: CoroutineDispatcher = Dispatchers.Default,
@@ -531,6 +654,7 @@ class VaultSessionTest {
         databaseProvider = db,
         keyStore = keyStore,
         biometricVaultKey = biometric,
+        wipeMarkerStore = wipeMarkerStore,
         elapsedRealtime = elapsedRealtime,
         externalFlowTimeoutMs = externalFlowTimeoutMs,
         timerDispatcher = timerDispatcher,
@@ -541,6 +665,7 @@ class VaultSessionTest {
         var biometric: BiometricMetadata? = null
         var nextLoadResult: VaultMetadataLoadResult? = null
         var loadException: Throwable? = null
+        var failClearAll: Throwable? = null
 
         override suspend fun loadVaultMetadataState(): VaultMetadataLoadResult {
             loadException?.let { ex ->
@@ -581,6 +706,7 @@ class VaultSessionTest {
         }
 
         override suspend fun clearAll() {
+            failClearAll?.let { throw it }
             vault = null
             biometric = null
         }
@@ -667,13 +793,21 @@ class VaultSessionTest {
 
         override fun isOpen(): Boolean = open
 
+        @Volatile
+        var failDeleteDatabase = false
+
+        @Volatile
+        var failDeleteCache = false
+
         override fun hasDatabaseFiles(): Boolean = filesPresent
 
-        override fun deleteDatabaseFiles() {
+        override fun deleteDatabaseFiles(): Boolean {
+            if (failDeleteDatabase) return false
             filesPresent = false
+            return true
         }
 
-        override fun deleteCache() = Unit
+        override fun deleteCache(): Boolean = !failDeleteCache
     }
 
     private class FakeBiometricVaultKey : BiometricVaultKey {
@@ -685,6 +819,7 @@ class VaultSessionTest {
         private val keys = mutableSetOf<String>()
         var activeAlias: String? = null
         var stagedAlias: String? = null
+        var failDeleteAllKeys = false
 
         override fun isSupported(): Boolean = true
 
@@ -723,12 +858,31 @@ class VaultSessionTest {
             keys.remove(alias)
         }
 
-        override fun deleteAllKeys() {
+        override fun deleteAllKeys(): Boolean {
+            if (failDeleteAllKeys) return false
             keys.clear()
+            return true
         }
 
         private fun newCipher(): Cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
             init(Cipher.ENCRYPT_MODE, SecretKeySpec(ByteArray(32) { 7 }, "AES"))
+        }
+    }
+
+    private class FakeWipeMarkerStore : WipeMarkerStore {
+        private var pending = false
+        var failClear = false
+
+        override fun isWipePending(): Boolean = pending
+
+        override fun markWipeStarted() {
+            pending = true
+        }
+
+        override fun clearWipeMarker(): Boolean {
+            if (failClear) return false
+            pending = false
+            return true
         }
     }
 }

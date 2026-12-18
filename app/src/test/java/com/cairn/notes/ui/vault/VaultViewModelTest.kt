@@ -6,6 +6,7 @@ import com.cairn.notes.core.crypto.EnrollmentCipher
 import com.cairn.notes.core.crypto.VaultKeyStore
 import com.cairn.notes.core.session.LockState
 import com.cairn.notes.core.session.VaultSession
+import com.cairn.notes.core.session.WipeMarkerStore
 import com.cairn.notes.data.local.VaultDatabaseProvider
 import com.cairn.notes.domain.model.AppSettings
 import com.cairn.notes.domain.model.AutoLockInterval
@@ -125,11 +126,25 @@ class VaultViewModelTest {
         databaseProvider = InMemoryDatabaseProvider(),
         keyStore = VaultKeyStore(),
         biometricVaultKey = InMemoryBiometricKey(),
+        wipeMarkerStore = InMemoryWipeMarkerStore(),
         elapsedRealtime = { 0L },
         ioDispatcher = dispatcher,
         timerDispatcher = dispatcher,
         defaultDispatcher = dispatcher,
     )
+
+    private class InMemoryWipeMarkerStore : WipeMarkerStore {
+        private var pending = false
+        override fun isWipePending(): Boolean = pending
+        override fun markWipeStarted() {
+            pending = true
+        }
+
+        override fun clearWipeMarker(): Boolean {
+            pending = false
+            return true
+        }
+    }
 
     private class InMemoryMetadataStore : VaultMetadataStore {
         private var vault: VaultMetadata? = null
@@ -194,11 +209,12 @@ class VaultViewModelTest {
 
         override fun isOpen(): Boolean = open
         override fun hasDatabaseFiles(): Boolean = files
-        override fun deleteDatabaseFiles() {
+        override fun deleteDatabaseFiles(): Boolean {
             files = false
+            return true
         }
 
-        override fun deleteCache() = Unit
+        override fun deleteCache(): Boolean = true
     }
 
     private class InMemoryBiometricKey : BiometricVaultKey {
@@ -237,8 +253,9 @@ class VaultViewModelTest {
             keys.remove(alias)
         }
 
-        override fun deleteAllKeys() {
+        override fun deleteAllKeys(): Boolean {
             keys.clear()
+            return true
         }
     }
 }
