@@ -208,7 +208,10 @@ class SettingsDataStore @Inject constructor(
     }
 
     override suspend fun clearAll() {
-        dataStore.edit { it.clear() }
+        val remaining = dataStore.edit { it.clear() }
+        if (remaining.asMap().isNotEmpty()) {
+            throw IOException("Preferences were not completely cleared")
+        }
     }
 
     private fun Preferences.toAppSettings(): AppSettings = AppSettings(

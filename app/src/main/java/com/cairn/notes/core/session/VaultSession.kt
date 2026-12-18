@@ -54,6 +54,7 @@ class VaultSession internal constructor(
     private val databaseProvider: VaultDatabaseProvider,
     private val keyStore: VaultKeyStore,
     private val biometricVaultKey: BiometricVaultKey,
+    private val wipeMarkerStore: WipeMarkerStore,
     private val elapsedRealtime: () -> Long,
     private val externalFlowTimeoutMs: Long = EXTERNAL_FLOW_TIMEOUT_MS,
     private val pendingFlushTimeoutMs: Long = PENDING_FLUSH_TIMEOUT_MS,
@@ -69,12 +70,14 @@ class VaultSession internal constructor(
         databaseProvider: VaultDatabaseProvider,
         keyStore: VaultKeyStore,
         biometricVaultKey: BiometricVaultKey,
+        wipeMarkerStore: WipeMarkerStore,
     ) : this(
         metadataStore = metadataStore,
         settingsRepository = settingsRepository,
         databaseProvider = databaseProvider,
         keyStore = keyStore,
         biometricVaultKey = biometricVaultKey,
+        wipeMarkerStore = wipeMarkerStore,
         elapsedRealtime = { SystemClock.elapsedRealtime() },
         externalFlowTimeoutMs = EXTERNAL_FLOW_TIMEOUT_MS,
         pendingFlushTimeoutMs = PENDING_FLUSH_TIMEOUT_MS,
@@ -148,6 +151,23 @@ class VaultSession internal constructor(
     }
 
     private suspend fun initializeLocked() {
+        val wipePending = try {
+            withContext(ioDispatcher) { wipeMarkerStore.isWipePending() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            synchronized(stateLock) {
+                lastMetadata = null
+                biometricMetadata = null
+                _state.value = LockState.StorageError(VaultStorageError.UNREADABLE_STORAGE)
+            }
+            return
+        }
+        if (wipePending) {
+            executeWipeLocked()
+            return
+        }
+
         try {
             currentSettings = settingsRepository.current()
         } catch (cancelled: CancellationException) {
@@ -688,31 +708,85 @@ class VaultSession internal constructor(
         runCatching { settingsRepository.setBiometricEnabled(false) }
     }
 
-    suspend fun wipeAllData(): Boolean = withContext(ioDispatcher) {
+    /**
+     * Launches a confirmed wipe on the session's own scope so it runs to
+     * completion even after the Settings UI unmounts.
+     */
+    fun startWipe() {
+        ioScope.launch { wipeAllData() }
+    }
+
+    suspend fun wipeAllData(): Boolean = withContext(NonCancellable + ioDispatcher) {
         transitionMutex.withLock {
-            val pendingTeardown = synchronized(stateLock) {
-                epoch++
-                cancelScheduledWorkLocked()
-                externalFlowDepth = 0
-                backgroundedAt = null
-                _state.value = LockState.Locked
-                teardown
-            }
-            pendingTeardown?.await()
-            runCatching { databaseProvider.close() }
-            keyStore.clear()
-            val metadataCleared = runCatching { metadataStore.clearAll() }.isSuccess
-            runCatching { biometricVaultKey.deleteAllKeys() }
-            databaseProvider.deleteDatabaseFiles()
-            databaseProvider.deleteCache()
-            synchronized(stateLock) {
-                lastMetadata = null
-                biometricMetadata = null
-                pendingBiometricAlias = null
-                _state.value = if (metadataCleared) LockState.NoVault else LockState.Locked
-            }
-            metadataCleared
+            executeWipeLocked()
         }
+    }
+
+    private suspend fun executeWipeLocked(): Boolean = withContext(NonCancellable + ioDispatcher) {
+        val pendingTeardown = synchronized(stateLock) {
+            epoch++
+            biometricUnlockEpoch = null
+            cancelScheduledWorkLocked()
+            externalFlowDepth = 0
+            backgroundedAt = null
+            _state.value = LockState.Wiping
+            teardown
+        }
+        pendingTeardown?.await()
+
+        val markerReady = try {
+            if (!wipeMarkerStore.isWipePending()) {
+                wipeMarkerStore.markWipeStarted()
+            }
+            wipeMarkerStore.isWipePending()
+        } catch (_: Throwable) {
+            false
+        }
+        if (!markerReady) {
+            synchronized(stateLock) {
+                _state.value = LockState.WipeIncomplete(setOf(WipeTarget.MARKER))
+            }
+            return@withContext false
+        }
+
+        val dbClosed = runCatching { databaseProvider.close() }.isSuccess &&
+            !databaseProvider.isOpen()
+        keyStore.clear()
+
+        val failed = mutableSetOf<WipeTarget>()
+        val prefsCleared = runCatching { metadataStore.clearAll() }.isSuccess
+        if (!prefsCleared) failed += WipeTarget.PREFERENCES
+
+        val biometricCleared = runCatching { biometricVaultKey.deleteAllKeys() }.getOrDefault(false)
+        if (!biometricCleared) failed += WipeTarget.BIOMETRIC_KEYS
+
+        val dbDeleted = dbClosed &&
+            runCatching { databaseProvider.deleteDatabaseFiles() }.getOrDefault(false)
+        if (!dbDeleted) failed += WipeTarget.DATABASE
+
+        val cacheDeleted = runCatching { databaseProvider.deleteCache() }.getOrDefault(false)
+        if (!cacheDeleted) failed += WipeTarget.CACHE
+
+        if (failed.isEmpty()) {
+            val markerCleared = runCatching { wipeMarkerStore.clearWipeMarker() }.getOrDefault(false)
+            if (!markerCleared) failed += WipeTarget.MARKER
+        }
+
+        synchronized(stateLock) {
+            if (WipeTarget.PREFERENCES !in failed) {
+                lastMetadata = null
+            }
+            if (WipeTarget.PREFERENCES !in failed && WipeTarget.BIOMETRIC_KEYS !in failed) {
+                biometricMetadata = null
+            }
+            pendingBiometricAlias = null
+            _state.value = if (failed.isEmpty()) {
+                LockState.NoVault
+            } else {
+                LockState.WipeIncomplete(failed.toSet())
+            }
+        }
+        failed.isEmpty()
     }
 
     /**

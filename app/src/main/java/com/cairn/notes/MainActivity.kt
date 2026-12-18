@@ -71,6 +71,7 @@ class MainActivity : FragmentActivity() {
                         onRetryInit = {
                             lifecycleScope.launch { vaultSession.retryInitialize() }
                         },
+                        onRetryWipe = { vaultSession.startWipe() },
                     )
                 }
             }

@@ -28,6 +28,14 @@
     <string name="vault_show_passphrase">Show passphrase</string>
     <string name="vault_hide_passphrase">Hide passphrase</string>
     <string name="vault_initializing">Opening your encrypted vault…</string>
+    <string name="vault_wiping">Wiping local data…</string>
+    <string name="vault_wipe_incomplete_title">Wipe did not finish</string>
+    <string name="vault_wipe_incomplete_message">Some local items could not be deleted (%1$s). Retry to complete the wipe before creating a new vault.</string>
+    <string name="wipe_target_preferences">preferences</string>
+    <string name="wipe_target_biometric">biometric keys</string>
+    <string name="wipe_target_database">encrypted database</string>
+    <string name="wipe_target_cache">app cache</string>
+    <string name="wipe_target_marker">wipe marker</string>
     <string name="vault_storage_unreadable_title">Cannot read vault storage</string>
     <string name="vault_storage_unreadable_message">Cairn could not read your vault preferences. Existing files were left untouched. Retry when storage is available.</string>
     <string name="vault_storage_corrupted_title">Vault metadata is incomplete</string>
