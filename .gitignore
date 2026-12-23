@@ -11,3 +11,11 @@ local.properties
 **/build/
 app/release/
 *.hprof
+*.jks
+*.keystore
+keystore.properties
+*.apk
+*.aab
+.vscode/
+.cursor/
+.codex/
