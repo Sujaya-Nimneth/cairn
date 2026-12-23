@@ -24,15 +24,16 @@ analytics, and no crash reporting — by design, not by configuration.
   items), strikethrough, long-press drag reorder, and accessible Move up / Move down actions
 - Labels with atomic duplicate-safe creation, drawer filtering, archive, and trash with
   restore / permanent delete
-- Instant offline search across titles, bodies, checklist items, and labels
-- Filter chips for color, label, and note type
+- Instant offline search across titles, bodies, checklist items, and labels; filter chips
+  for color, label, and note type
 - 10 theme-aware note tints; five Astryx presets (Neutral, Stone, Matcha, Butter,
   dark-only Gothic) with light/dark/system mode
-- Safe vault startup (never overwrites existing vaults on read/storage errors),
-  passphrase & optional biometric unlock where lock events take precedence over in-flight opens
-- Encrypted `.enc.json` backups (independent passphrase, v2/v1 AAD), lossless
-  plaintext JSON, and Markdown zip export/import via SAF with explicit pre-picker
-  plaintext consent and strict encrypted vs. plaintext import modes
+- Safe vault startup (fails closed on read/storage errors without overwriting existing
+  vaults), passphrase & optional biometric unlock where lock events take precedence over
+  in-flight opens
+- Encrypted `.enc.json` backups (independent passphrase, v2/v1 AAD), lossless plaintext
+  JSON, and Markdown ZIP export/import via SAF with explicit pre-picker plaintext consent
+  and strict encrypted vs. plaintext import modes
 - Verified, retryable wipe-all-data action persisted outside app data with resume on restart
 - `FLAG_SECURE` on by default
 
@@ -40,20 +41,20 @@ analytics, and no crash reporting — by design, not by configuration.
 
 | Control | Implementation |
 | --- | --- |
-| No network | `INTERNET` permission is absent from source, merged, and packaged manifests |
+| No network | `INTERNET` permission absent from source, merged, and packaged manifests |
 | Encrypted DB | Room + SQLCipher, random 256-bit DEK zeroized on lock and failed open |
 | Key wrapping | PBKDF2-HMAC-SHA256 600k (`<= 5M` bound) + AES-256-GCM (v2 metadata-bound AAD, v1 compatible) |
 | Biometrics | Android Keystore `CryptoObject`, auth-per-use across dual rotating aliases (`v1`/`v2`) |
 | Screen privacy | `FLAG_SECURE` + recents preview disabled |
-| No cloud backup | `allowBackup=false` + `fullBackupContent=false` + `dataExtractionRules` |
-| No telemetry | No analytics/crash SDKs; checked against resolved Gradle runtime classpaths |
+| No cloud backup | `allowBackup=false`, `fullBackupContent=false`, `usesCleartextTraffic=false`, `dataExtractionRules` |
+| No telemetry | No analytics/crash/network SDKs or logging; enforced by `verify-privacy.sh --strict` |
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and
-[docs/SECURITY.md](docs/SECURITY.md) for the full design and threat model.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for design invariants and
+[docs/SECURITY.md](docs/SECURITY.md) for the threat model and known limitations.
 
-## Build
+## Build & verify
 
-Requirements: JDK 21, Android SDK 35, Android Studio (or command-line tools).
+Requirements: JDK 21 (e.g., Android Studio JBR), Android SDK 35.
 
 ```bash
 ./gradlew :app:testDebugUnitTest
@@ -66,55 +67,22 @@ Requirements: JDK 21, Android SDK 35, Android Studio (or command-line tools).
 ```
 
 The debug APK lands in `app/build/outputs/apk/debug/`, and the unsigned release APK
-lands in `app/build/outputs/apk/release/`. GitHub Actions (`.github/workflows/ci.yml`)
-runs the unit tests, lint, debug/release builds, instrumentation compile, R8 warning
-check, and strict privacy checks on pushes and pull requests.
+lands in `app/build/outputs/apk/release/`. CI (`.github/workflows/ci.yml`) runs unit
+tests (including `ArchitectureRulesTest`), lint, debug/release builds, instrumentation
+compile, R8 warning check, and strict privacy checks on pushes and pull requests.
 
-### Verification status
+To run SQLCipher instrumentation tests on a connected device or API 35 emulator:
 
-Verified on 2026-12-18 (AGP `8.10.1`, Kotlin `2.2.0`, Gradle `8.11.1`, JDK 21):
-
-| Gate | Result |
-| --- | --- |
-| `:app:testDebugUnitTest` | 107 tests across 14 suites, 0 failures |
-| `:app:lintDebug` | PASS (0 errors; only `OldTargetApi` non-dependency warning) |
-| `:app:assembleDebug` | PASS |
-| `:app:assembleRelease` | PASS (R8 + resource shrinking, 0 R8 error warnings; unsigned) |
-| `:app:compileDebugAndroidTestKotlin` | PASS |
-| `:app:connectedDebugAndroidTest` (`Pixel_API_35` AVD, Android 15 / API 35) | 6 tests, 0 failures |
-| `scripts/verify-privacy.sh --self-test` | 5/5 fixture checks PASS |
-| `scripts/verify-privacy.sh --strict` | PASS (manifests, packaged debug/release APKs, runtime classpaths, sources) |
-| Packaged APK permissions (`aapt`) | `USE_BIOMETRIC`, `USE_FINGERPRINT` (<=27), `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` only |
-
-The unit suite covers KDF determinism/bounds, AES-256-GCM round trips and tamper
-detection, vault creation/startup recovery, lock precedence during open/biometric unlock,
-key-store zeroization, retryable wipe state transitions, auto-lock boundaries, backup
-envelope/codec structural validation, lossless export/import limits and conflict rules,
-editor dirty/saving/timestamp behavior, label creation atomicity, Markdown preview
-bounding, and checklist ordering.
-
-The instrumentation suite runs against real SQLCipher on Android and verifies schema
-`1 -> 2` migration (`index_notes_isTrashed_isArchived_isPinned_updatedAt`, foreign-key
-cascades, WAL reopen), `DatabaseProvider` passphrase buffer zeroization on close and
-bad-key open, lossless round-trips for encrypted JSON, plaintext JSON, and Markdown
-ZIP (with Unicode and 64-char prefix labels), transaction rollback on invalid/tampered
-imports, missing-URI failure handling, and concurrent duplicate label atomicity.
-
-### Historical runtime smoke test
-
-Previously exercised on 2026-12-09 on a headless AOSP ATD API 35 arm64 emulator
-through UIAutomator and logcat (prior to the 2026-12-18 hardening changes):
-
-- Verified vault creation, Markdown/checklist autosave across lock/unlock, checklist
-  reordering, search/labels/archive/trash/themes, immediate auto-lock on background,
-  `FLAG_SECURE` on the locked window, missing SAF picker handling, wipe clearing DB and
-  DataStore, and absence of plaintext headers/note text in DB/WAL files on disk.
+```bash
+./gradlew :app:connectedDebugAndroidTest
+```
 
 ## Release signing & upgrade runbook
 
 1. **Keep signing secrets outside git.** Supply the release keystore path, store
-   password, key alias, and key password via local gitignored files or CI/release
-   environment variables — never commit keystores or credentials into the repository.
+   password, key alias, and key password via local gitignored files (`*.jks`,
+   `*.keystore`, `keystore.properties`) or CI environment variables — never commit
+   keystores or credentials.
 2. **Verify the signed release artifact.** After signing, run:
    - `apksigner verify <signed-apk>`
    - `aapt dump permissions <signed-apk>` (confirm zero network permissions)
@@ -128,18 +96,6 @@ through UIAutomator and logcat (prior to the 2026-12-18 hardening changes):
    around a failed schema or vault migration. Halt rollout, preserve the existing
    files (`cairn.db*` and DataStore preferences), and ship a forward migration fix
    verified against a disposable copy first.
-
-## Project layout
-
-```
-app/src/main/java/com/cairn/notes
-├── core/crypto      KDF, AES-GCM, Keystore biometric wrapper, zeroizable key store
-├── core/session     Vault state machine, auto-lock policy, wipe marker, save coordination
-├── data             Room/SQLCipher, DataStore, SAF backup limits & transfer processor, repos
-├── domain           models + repository contracts + pure policies
-├── di               Hilt modules
-└── ui/design/astryx tokens, themes, and Compose primitives
-```
 
 ## License
 
