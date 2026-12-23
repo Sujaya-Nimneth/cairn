@@ -5,7 +5,6 @@ import android.security.keystore.KeyPermanentlyInvalidatedException
 import com.cairn.notes.core.crypto.BiometricVaultKey
 import com.cairn.notes.core.crypto.VaultCrypto
 import com.cairn.notes.core.crypto.VaultKeyStore
-import com.cairn.notes.data.local.VaultDatabaseProvider
 import com.cairn.notes.domain.model.AppSettings
 import com.cairn.notes.domain.model.AutoLockInterval
 import com.cairn.notes.domain.model.BiometricMetadata

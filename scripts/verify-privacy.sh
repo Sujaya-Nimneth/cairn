@@ -84,14 +84,16 @@ FORBIDDEN_DEP_GROUPS = (
 )
 
 SOURCE_CODE_PATTERN = re.compile(
-    r"\b(?:HttpURLConnection|HttpsURLConnection|OkHttpClient|Retrofit|URL\(|"
-    r"java\.net\.(?:Socket|ServerSocket|DatagramSocket|URL)|InetAddress|WebView|CronetEngine|Volley)\b"
+    r"\b(?:HttpURLConnection|HttpsURLConnection|OkHttpClient|Retrofit|"
+    r"java\.net\.(?:Socket|ServerSocket|DatagramSocket|URL)|InetAddress|WebView|CronetEngine|Volley|"
+    r"android\.util\.Log|System\.out\.print)\b|"
+    r"\b(?:URL|Log\.[dviwe]|println)\s*\("
 )
 
 DEP_COORD_PATTERN = re.compile(r"([A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+)(?::[^\s()]+)?")
 
 
-def parse_manifest_issues(manifest_path: Path, label: str) -> list[str]:
+def parse_manifest_issues(manifest_path: Path, label: str, is_release: bool = False) -> list[str]:
     issues: list[str] = []
     if not manifest_path.is_file():
         return [f"Missing manifest: {label} ({manifest_path})"]
@@ -117,14 +119,36 @@ def parse_manifest_issues(manifest_path: Path, label: str) -> list[str]:
     if app_elem is None:
         issues.append(f"Missing <application> element in {label} ({manifest_path})")
     else:
-        allow_backup = (
-            app_elem.attrib.get(f"{ANDROID_NS}allowBackup")
-            or app_elem.attrib.get("android:allowBackup")
-            or app_elem.attrib.get("allowBackup")
-        )
+        def attr(name: str) -> str | None:
+            return (
+                app_elem.attrib.get(f"{ANDROID_NS}{name}")
+                or app_elem.attrib.get(f"android:{name}")
+                or app_elem.attrib.get(name)
+            )
+
+        allow_backup = attr("allowBackup")
         if allow_backup != "false":
             issues.append(
                 f"Expected android:allowBackup=\"false\" in {label} ({manifest_path}), found {allow_backup!r}"
+            )
+        full_backup = attr("fullBackupContent")
+        if full_backup != "false":
+            issues.append(
+                f"Expected android:fullBackupContent=\"false\" in {label} ({manifest_path}), found {full_backup!r}"
+            )
+        cleartext = attr("usesCleartextTraffic")
+        if cleartext != "false":
+            issues.append(
+                f"Expected android:usesCleartextTraffic=\"false\" in {label} ({manifest_path}), found {cleartext!r}"
+            )
+        extraction_rules = attr("dataExtractionRules")
+        if not extraction_rules:
+            issues.append(
+                f"Expected android:dataExtractionRules to be set in {label} ({manifest_path})"
+            )
+        if is_release and attr("debuggable") == "true":
+            issues.append(
+                f"Release manifest must not set android:debuggable=\"true\" in {label} ({manifest_path})"
             )
 
     return issues
@@ -292,7 +316,8 @@ def run_verification(
 
     for mf in merged_manifests:
         rel = mf.relative_to(root)
-        issues.extend(parse_manifest_issues(mf, f"merged manifest {rel}"))
+        is_release = "/release/" in mf.as_posix()
+        issues.extend(parse_manifest_issues(mf, f"merged manifest {rel}", is_release=is_release))
 
     apk_dir = root / "app" / "build" / "outputs" / "apk"
     apks = sorted(apk_dir.rglob("*.apk")) if apk_dir.is_dir() else []
@@ -332,29 +357,23 @@ def run_verification(
 
 
 def write_clean_fixture(base: Path) -> None:
-    manifest = base / "app" / "src" / "main" / "AndroidManifest.xml"
-    manifest.parent.mkdir(parents=True, exist_ok=True)
-    manifest.write_text(
-        """<?xml version="1.0" encoding="utf-8"?>
+    clean_manifest = """<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
-    <application android:allowBackup="false" />
+    <application
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:usesCleartextTraffic="false"
+        android:dataExtractionRules="@xml/data_extraction_rules" />
 </manifest>
-""",
-        encoding="utf-8",
-    )
+"""
+    manifest = base / "app" / "src" / "main" / "AndroidManifest.xml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(clean_manifest, encoding="utf-8")
     for variant, task_dir in (("debug", "processDebugManifest"), ("release", "processReleaseManifest")):
         merged = base / "app" / "build" / "intermediates" / "merged_manifests" / variant / task_dir / "AndroidManifest.xml"
         merged.parent.mkdir(parents=True, exist_ok=True)
-        merged.write_text(
-            """<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
-    <application android:allowBackup="false" />
-</manifest>
-""",
-            encoding="utf-8",
-        )
+        merged.write_text(clean_manifest, encoding="utf-8")
     gradle_kts = base / "app" / "build.gradle.kts"
     gradle_kts.write_text("// clean test fixture\n", encoding="utf-8")
     toml = base / "gradle" / "libs.versions.toml"
@@ -450,7 +469,11 @@ def run_self_test() -> int:
             """<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
-    <application android:allowBackup="true" />
+    <application
+        android:allowBackup="true"
+        android:fullBackupContent="false"
+        android:usesCleartextTraffic="false"
+        android:dataExtractionRules="@xml/data_extraction_rules" />
 </manifest>
 """,
             encoding="utf-8",
@@ -460,6 +483,76 @@ def run_self_test() -> int:
             print("SELF-TEST FAIL: allowBackup=true was not rejected", file=sys.stderr)
             return 1
         print("SELF-TEST PASS: allowBackup=true rejected")
+
+        # Case 6: fullBackupContent="true", cleartext traffic, or missing dataExtractionRules must fail.
+        manifest_flags_dir = root / "manifest_flags"
+        write_clean_fixture(manifest_flags_dir)
+        (manifest_flags_dir / "app" / "src" / "main" / "AndroidManifest.xml").write_text(
+            """<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <application
+        android:allowBackup="false"
+        android:fullBackupContent="true"
+        android:usesCleartextTraffic="true" />
+</manifest>
+""",
+            encoding="utf-8",
+        )
+        issues, _ = run_verification(manifest_flags_dir, strict=True, synthetic_deps=clean_deps, require_apks=False)
+        if not (
+            any("fullBackupContent" in issue for issue in issues)
+            and any("usesCleartextTraffic" in issue for issue in issues)
+            and any("dataExtractionRules" in issue for issue in issues)
+        ):
+            print(f"SELF-TEST FAIL: manifest privacy flags were not all rejected: {issues}", file=sys.stderr)
+            return 1
+        print("SELF-TEST PASS: fullBackupContent, usesCleartextTraffic, and dataExtractionRules enforced")
+
+        # Case 7: Release manifest with debuggable="true" must fail.
+        release_dbg_dir = root / "release_debuggable"
+        write_clean_fixture(release_dbg_dir)
+        (
+            release_dbg_dir
+            / "app"
+            / "build"
+            / "intermediates"
+            / "merged_manifests"
+            / "release"
+            / "processReleaseManifest"
+            / "AndroidManifest.xml"
+        ).write_text(
+            """<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <application
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:usesCleartextTraffic="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:debuggable="true" />
+</manifest>
+""",
+            encoding="utf-8",
+        )
+        issues, _ = run_verification(release_dbg_dir, strict=True, synthetic_deps=clean_deps, require_apks=False)
+        if not any("debuggable" in issue for issue in issues):
+            print("SELF-TEST FAIL: release debuggable=true was not rejected", file=sys.stderr)
+            return 1
+        print("SELF-TEST PASS: release debuggable=true rejected")
+
+        # Case 8: android.util.Log / println in app/src/main must fail.
+        logging_dir = root / "logging_source"
+        write_clean_fixture(logging_dir)
+        (logging_dir / "app" / "src" / "main" / "java" / "Example.kt").write_text(
+            'import android.util.Log\nclass Example { fun leak(s: String) = Log.d("Cairn", s) }\n',
+            encoding="utf-8",
+        )
+        issues, _ = run_verification(logging_dir, strict=True, synthetic_deps=clean_deps, require_apks=False)
+        if not any("Log" in issue for issue in issues):
+            print("SELF-TEST FAIL: android.util.Log usage was not rejected", file=sys.stderr)
+            return 1
+        print("SELF-TEST PASS: android.util.Log source usage rejected")
 
     print("ALL PRIVACY SELF-TESTS PASSED.")
     return 0

@@ -5,9 +5,9 @@ import com.cairn.notes.core.crypto.CryptoAad
 import com.cairn.notes.core.crypto.EnrollmentCipher
 import com.cairn.notes.core.crypto.VaultKeyStore
 import com.cairn.notes.core.session.LockState
+import com.cairn.notes.core.session.VaultDatabaseProvider
 import com.cairn.notes.core.session.VaultSession
 import com.cairn.notes.core.session.WipeMarkerStore
-import com.cairn.notes.data.local.VaultDatabaseProvider
 import com.cairn.notes.domain.model.AppSettings
 import com.cairn.notes.domain.model.AutoLockInterval
 import com.cairn.notes.domain.model.BiometricMetadata

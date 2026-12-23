@@ -3,24 +3,12 @@ package com.cairn.notes.data.local
 import android.content.Context
 import androidx.room.Room
 import com.cairn.notes.core.crypto.VaultLockedException
+import com.cairn.notes.core.session.VaultDatabaseProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
-
-/**
- * Narrow lifecycle surface used by VaultSession. Keeping open/close behind an
- * interface lets session tests run without an Android SQLite stack.
- */
-interface VaultDatabaseProvider {
-    fun open(dek: ByteArray)
-    fun close()
-    fun isOpen(): Boolean
-    fun hasDatabaseFiles(): Boolean
-    fun deleteDatabaseFiles(): Boolean
-    fun deleteCache(): Boolean
-}
 
 /**
  * Owns the single SQLCipher-backed Room instance. The database is only opened

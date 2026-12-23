@@ -57,6 +57,7 @@ android {
 
     lint {
         abortOnError = true
+        error += "UnusedResources"
     }
 
     sourceSets {
