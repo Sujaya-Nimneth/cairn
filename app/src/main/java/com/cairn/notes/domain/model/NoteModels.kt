@@ -66,11 +66,6 @@ data class Note(
     val checklist: List<ChecklistItem> = emptyList(),
     val labels: List<Label> = emptyList(),
 ) {
-    val hasContent: Boolean
-        get() = title.isNotBlank() ||
-            body.isNotBlank() ||
-            checklist.any { it.text.isNotBlank() }
-
     val preview: String
         get() = when (type) {
             NoteType.TEXT -> MarkdownPreview.render(body)
@@ -106,10 +101,4 @@ data class NoteDraft(
     val checklist: List<ChecklistItem> = emptyList(),
     val labelIds: Set<String> = emptySet(),
     val createdAt: Long = System.currentTimeMillis(),
-    val existing: Boolean = false,
-) {
-    val hasContent: Boolean
-        get() = title.isNotBlank() ||
-            body.isNotBlank() ||
-            checklist.any { it.text.isNotBlank() }
-}
+)

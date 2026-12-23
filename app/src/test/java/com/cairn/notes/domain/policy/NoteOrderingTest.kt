@@ -2,7 +2,6 @@ package com.cairn.notes.domain.policy
 
 import com.cairn.notes.domain.model.ChecklistItem
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NoteOrderingTest {
@@ -36,14 +35,6 @@ class NoteOrderingTest {
         val items = listOf(item("a"), item("b"))
         assertEquals(items, NoteOrdering.reorder(items, -1, 5))
         assertEquals(items, NoteOrdering.reorder(items, 1, 1))
-    }
-
-    @Test
-    fun `applyOrder honors ids and appends missing items`() {
-        val items = listOf(item("a"), item("b"), item("c"))
-        val ordered = NoteOrdering.applyOrder(items, listOf("c", "a"))
-        assertEquals(listOf("c", "a", "b"), ordered.map { it.id })
-        assertTrue(ordered.all { it.sortOrder in 0..2 })
     }
 
     @Test

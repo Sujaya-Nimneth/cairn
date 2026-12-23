@@ -43,6 +43,52 @@ class ArchitectureRulesTest {
     }
 
     @Test
+    fun `kotlin source files contain no unused explicit imports`() {
+        val violations = mutableListOf<String>()
+        val sourceRoots = listOfNotNull(
+            mainRoot,
+            locateSourceRoot("test"),
+            locateSourceRoot("androidTest"),
+        )
+        sourceRoots.forEach { root ->
+            kotlinFilesUnder(root).forEach { file ->
+                val relPath = file.relativeTo(root).invariantSeparatorsPath
+                violations += findUnusedImportViolations(relPath, file.readText())
+            }
+        }
+        assertEquals(
+            "Unused imports found:\n${violations.joinToString("\n")}",
+            emptyList<String>(),
+            violations,
+        )
+    }
+
+    @Test
+    fun `unused import rule rejects unused explicit imports`() {
+        assertTrue(
+            findUnusedImportViolations(
+                "Sample.kt",
+                """
+                package com.cairn.notes
+                import java.io.File
+                class Sample
+                """.trimIndent(),
+            ).isNotEmpty(),
+        )
+        assertEquals(
+            emptyList<String>(),
+            findUnusedImportViolations(
+                "Sample.kt",
+                """
+                package com.cairn.notes
+                import java.io.File
+                class Sample(val f: File)
+                """.trimIndent(),
+            ),
+        )
+    }
+
+    @Test
     fun `layer boundary rules reject forbidden cross-layer imports`() {
         assertTrue(
             findLayerViolations(
@@ -121,6 +167,19 @@ class ArchitectureRulesTest {
 
     companion object {
         private val IMPORT_REGEX = Regex("""^\s*import\s+([A-Za-z0-9_.]+)""")
+        private val EXPLICIT_IMPORT_REGEX = Regex("""^\s*import\s+([A-Za-z0-9_.]+)(?:\s+as\s+([A-Za-z0-9_]+))?\s*$""")
+        private val IMPLICIT_OPERATOR_IMPORTS = setOf(
+            "getValue",
+            "setValue",
+            "provideDelegate",
+            "dp",
+            "sp",
+            "em",
+            "plus",
+            "minus",
+            "times",
+            "div",
+        )
         private val RAW_COLOR_REGEX = Regex(
             """\bColor\s*\(|\bColor\.(Red|Blue|Green|Black|White|Gray|DarkGray|LightGray|Yellow|Cyan|Magenta|Unspecified)\b""",
         )
@@ -182,6 +241,30 @@ class ArchitectureRulesTest {
             return violations
         }
 
+        internal fun findUnusedImportViolations(relPath: String, content: String): List<String> {
+            val violations = mutableListOf<String>()
+            val lines = content.lines()
+            val bodyWithoutHeaders = lines
+                .filterNot { it.trimStart().startsWith("import ") || it.trimStart().startsWith("package ") }
+                .joinToString("\n")
+            val cleanedBody = stripBlockComments(bodyWithoutHeaders)
+                .lines()
+                .joinToString("\n") { it.substringBefore("//") }
+
+            lines.forEachIndexed { index, rawLine ->
+                val match = EXPLICIT_IMPORT_REGEX.find(rawLine) ?: return@forEachIndexed
+                val fqn = match.groupValues[1]
+                if (fqn.endsWith(".*")) return@forEachIndexed
+                val symbol = match.groupValues[2].ifEmpty { fqn.substringAfterLast('.') }
+                if (symbol in IMPLICIT_OPERATOR_IMPORTS) return@forEachIndexed
+                val wordRegex = Regex("""\b${Regex.escape(symbol)}\b""")
+                if (!wordRegex.containsMatchIn(cleanedBody)) {
+                    violations += "$relPath:${index + 1} unused import '$fqn'"
+                }
+            }
+            return violations
+        }
+
         private fun stripBlockComments(text: String): String =
             text.replace(Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL)) { match ->
                 match.value.map { if (it == '\n') '\n' else ' ' }.joinToString("")
@@ -193,13 +276,16 @@ class ArchitectureRulesTest {
                 .sortedBy { it.invariantSeparatorsPath }
                 .toList()
 
-        private fun locateMainSourceRoot(): File {
+        private fun locateMainSourceRoot(): File =
+            locateSourceRoot("main")
+                ?: error("Could not locate app/src/main/java/com/cairn/notes from ${File(".").absolutePath}")
+
+        private fun locateSourceRoot(sourceSet: String): File? {
             val candidates = listOf(
-                File("src/main/java/com/cairn/notes"),
-                File("app/src/main/java/com/cairn/notes"),
+                File("src/$sourceSet/java/com/cairn/notes"),
+                File("app/src/$sourceSet/java/com/cairn/notes"),
             )
             return candidates.firstOrNull { it.isDirectory }
-                ?: error("Could not locate app/src/main/java/com/cairn/notes from ${File(".").absolutePath}")
         }
     }
 }

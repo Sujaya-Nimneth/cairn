@@ -424,7 +424,6 @@ class NoteEditorViewModel @Inject constructor(
                 checklist = checklist,
                 labelIds = current.selectedLabelIds,
                 createdAt = current.createdAt,
-                existing = current.persisted,
             )
             try {
                 notesRepository.saveNote(draft)

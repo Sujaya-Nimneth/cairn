@@ -25,13 +25,6 @@ object NoteOrdering {
         return reordered.mapIndexed { index, item -> item.copy(sortOrder = index) }
     }
 
-    fun applyOrder(items: List<ChecklistItem>, orderedIds: List<String>): List<ChecklistItem> {
-        val byId = items.associateBy { it.id }
-        val ordered = orderedIds.mapNotNull { byId[it] } +
-            items.filter { it.id !in orderedIds }
-        return ordered.mapIndexed { index, item -> item.copy(sortOrder = index) }
-    }
-
     /** Inserts a new unchecked item ahead of completed items and renumbers. */
     fun insertUnchecked(items: List<ChecklistItem>, newItem: ChecklistItem): List<ChecklistItem> {
         val insertAt = items.indexOfFirst { it.isChecked }.let { if (it < 0) items.size else it }

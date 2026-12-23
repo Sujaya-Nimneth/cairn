@@ -3,7 +3,6 @@ package com.cairn.notes.ui.editor
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import com.cairn.notes.core.crypto.BiometricVaultKey
-import com.cairn.notes.core.crypto.CryptoAad
 import com.cairn.notes.core.crypto.EnrollmentCipher
 import com.cairn.notes.core.crypto.VaultKeyStore
 import com.cairn.notes.core.session.LockState
@@ -21,7 +20,6 @@ import com.cairn.notes.domain.model.LabelSummary
 import com.cairn.notes.domain.model.Note
 import com.cairn.notes.domain.model.NoteDraft
 import com.cairn.notes.domain.model.NoteFilter
-import com.cairn.notes.domain.model.NoteTint
 import com.cairn.notes.domain.model.NoteType
 import com.cairn.notes.domain.model.ThemePreset
 import com.cairn.notes.domain.model.VaultMetadata
@@ -32,14 +30,11 @@ import com.cairn.notes.domain.repository.SettingsRepository
 import com.cairn.notes.domain.repository.VaultMetadataStore
 import com.cairn.notes.ui.navigation.Destinations
 import javax.crypto.Cipher
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -398,13 +393,9 @@ class NoteEditorViewModelTest {
         override fun observeNotes(filter: NoteFilter): Flow<List<Note>> =
             MutableStateFlow(emptyList())
 
-        override fun observeNote(id: String): Flow<Note?> = MutableStateFlow(null)
-
         override fun observeTrashCount(): Flow<Int> = MutableStateFlow(0)
 
         override suspend fun getNote(id: String): Note? = loadedNote?.takeIf { it.id == id }
-
-        override suspend fun setPinned(id: String, pinned: Boolean) = Unit
 
         override suspend fun setArchived(id: String, archived: Boolean) {
             archivedCalls += id to archived
@@ -419,18 +410,6 @@ class NoteEditorViewModelTest {
         override suspend fun deletePermanently(id: String) = Unit
 
         override suspend fun emptyTrash() = Unit
-
-        override suspend fun updateTint(id: String, tint: NoteTint) = Unit
-
-        override suspend fun toggleChecklistItem(noteId: String, itemId: String) = Unit
-
-        override suspend fun addChecklistItem(noteId: String, text: String) = Unit
-
-        override suspend fun deleteChecklistItem(noteId: String, itemId: String) = Unit
-
-        override suspend fun reorderChecklist(noteId: String, orderedIds: List<String>) = Unit
-
-        override suspend fun setLabels(noteId: String, labelIds: Set<String>) = Unit
     }
 
     private class FakeLabelsRepository : LabelsRepository {
@@ -443,7 +422,5 @@ class NoteEditorViewModelTest {
         override suspend fun rename(id: String, name: String): Boolean = false
 
         override suspend fun delete(id: String) = Unit
-
-        override suspend fun getOrCreate(name: String): Label = Label(name = name)
     }
 }

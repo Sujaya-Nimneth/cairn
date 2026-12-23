@@ -53,12 +53,6 @@ fun ChecklistItem.toEntity(noteId: String, order: Int = sortOrder): ChecklistIte
         sortOrder = order,
     )
 
-fun Label.toEntity(): LabelEntity = LabelEntity(
-    id = id,
-    name = name,
-    createdAt = createdAt,
-)
-
 fun NoteDraft.toEntity(
     createdAt: Long,
     updatedAt: Long,

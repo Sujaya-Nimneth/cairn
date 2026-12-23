@@ -9,7 +9,6 @@ import com.cairn.notes.domain.model.LabelSummary
 import com.cairn.notes.domain.model.Note
 import com.cairn.notes.domain.model.NoteDraft
 import com.cairn.notes.domain.model.NoteFilter
-import com.cairn.notes.domain.model.NoteTint
 import com.cairn.notes.domain.model.ThemePreset
 import com.cairn.notes.domain.model.BiometricMetadata
 import com.cairn.notes.domain.model.VaultMetadata
@@ -18,22 +17,14 @@ import kotlinx.coroutines.flow.Flow
 
 interface NotesRepository {
     fun observeNotes(filter: NoteFilter): Flow<List<Note>>
-    fun observeNote(id: String): Flow<Note?>
     fun observeTrashCount(): Flow<Int>
     suspend fun getNote(id: String): Note?
     suspend fun saveNote(draft: NoteDraft): String
-    suspend fun setPinned(id: String, pinned: Boolean)
     suspend fun setArchived(id: String, archived: Boolean)
     suspend fun trash(id: String)
     suspend fun restore(id: String)
     suspend fun deletePermanently(id: String)
     suspend fun emptyTrash()
-    suspend fun updateTint(id: String, tint: NoteTint)
-    suspend fun toggleChecklistItem(noteId: String, itemId: String)
-    suspend fun addChecklistItem(noteId: String, text: String)
-    suspend fun deleteChecklistItem(noteId: String, itemId: String)
-    suspend fun reorderChecklist(noteId: String, orderedIds: List<String>)
-    suspend fun setLabels(noteId: String, labelIds: Set<String>)
 }
 
 interface LabelsRepository {
@@ -42,7 +33,6 @@ interface LabelsRepository {
     suspend fun create(name: String): Label?
     suspend fun rename(id: String, name: String): Boolean
     suspend fun delete(id: String)
-    suspend fun getOrCreate(name: String): Label
 }
 
 interface SettingsRepository {
@@ -93,9 +83,7 @@ sealed interface ImportResult {
         val updated: Int,
         val skipped: Int,
         val labels: Int,
-    ) : ImportResult {
-        val notes: Int get() = inserted + updated
-    }
+    ) : ImportResult
 
     data class Failure(val error: BackupError) : ImportResult
 }

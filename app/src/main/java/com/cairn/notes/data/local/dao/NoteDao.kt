@@ -59,10 +59,6 @@ abstract class NoteDao {
 
     @Transaction
     @Query("SELECT * FROM notes WHERE id = :id")
-    abstract fun observeNote(id: String): Flow<NoteWithDetails?>
-
-    @Transaction
-    @Query("SELECT * FROM notes WHERE id = :id")
     abstract suspend fun getNote(id: String): NoteWithDetails?
 
     @Transaction
@@ -87,12 +83,6 @@ abstract class NoteDao {
     @Query("DELETE FROM note_label_cross_ref WHERE noteId = :noteId")
     abstract suspend fun clearLabels(noteId: String)
 
-    @Query("UPDATE notes SET updatedAt = :now WHERE id = :id")
-    abstract suspend fun touch(id: String, now: Long)
-
-    @Query("UPDATE notes SET isPinned = :pinned, updatedAt = :now WHERE id = :id")
-    abstract suspend fun setPinned(id: String, pinned: Boolean, now: Long)
-
     @Query("UPDATE notes SET isArchived = :archived, updatedAt = :now WHERE id = :id")
     abstract suspend fun setArchived(id: String, archived: Boolean, now: Long)
 
@@ -106,9 +96,6 @@ abstract class NoteDao {
         "UPDATE notes SET isTrashed = 0, trashedAt = NULL, updatedAt = :now WHERE id = :id",
     )
     abstract suspend fun restore(id: String, now: Long)
-
-    @Query("UPDATE notes SET colorIndex = :colorIndex, updatedAt = :now WHERE id = :id")
-    abstract suspend fun setTint(id: String, colorIndex: Int, now: Long)
 
     @Query("DELETE FROM notes WHERE id = :id")
     abstract suspend fun deleteNote(id: String)
@@ -128,20 +115,6 @@ abstract class NoteDao {
         clearLabels(note.id)
         if (labelIds.isNotEmpty()) {
             insertRefs(labelIds.distinct().map { NoteLabelCrossRef(note.id, it) })
-        }
-    }
-
-    @Transaction
-    open suspend fun replaceChecklist(noteId: String, items: List<ChecklistItemEntity>) {
-        clearChecklist(noteId)
-        if (items.isNotEmpty()) upsertChecklist(items)
-    }
-
-    @Transaction
-    open suspend fun replaceLabels(noteId: String, labelIds: Set<String>) {
-        clearLabels(noteId)
-        if (labelIds.isNotEmpty()) {
-            insertRefs(labelIds.map { NoteLabelCrossRef(noteId, it) })
         }
     }
 }

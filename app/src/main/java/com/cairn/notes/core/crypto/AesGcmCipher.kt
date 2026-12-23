@@ -67,19 +67,6 @@ object AesGcmCipher {
         cipher.updateAAD(aad)
         return cipher.doFinal(ciphertext)
     }
-
-    fun encryptString(
-        key: ByteArray,
-        plaintext: String,
-        aad: ByteArray,
-        random: SecureRandomSource = DefaultSecureRandomSource(),
-    ): ByteArray = encrypt(key, plaintext.toByteArray(StandardCharsets.UTF_8), aad, random)
-
-    fun decryptString(
-        key: ByteArray,
-        blob: ByteArray,
-        aad: ByteArray,
-    ): String = decrypt(key, blob, aad).toString(StandardCharsets.UTF_8)
 }
 
 object CryptoAad {

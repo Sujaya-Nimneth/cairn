@@ -60,8 +60,3 @@ fun AstryxBadge(
         )
     }
 }
-
-@Composable
-fun AstryxCountBadge(count: Int, modifier: Modifier = Modifier) {
-    AstryxBadge(label = count.toString(), modifier = modifier)
-}

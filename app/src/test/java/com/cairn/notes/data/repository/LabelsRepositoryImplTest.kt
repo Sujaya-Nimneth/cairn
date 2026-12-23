@@ -54,9 +54,6 @@ class LabelsRepositoryImplTest {
         private val labels = linkedMapOf<String, LabelEntity>()
         var forceConstraintOnNextRename = false
 
-        override fun observeLabels(): Flow<List<LabelEntity>> =
-            MutableStateFlow(labels.values.toList())
-
         override fun observeLabelCounts(): Flow<List<LabelWithCount>> =
             MutableStateFlow(emptyList())
 
@@ -65,13 +62,6 @@ class LabelsRepositoryImplTest {
 
         override suspend fun findByName(name: String): LabelEntity? = synchronized(this) {
             labels.values.firstOrNull { it.name.equals(name, ignoreCase = true) }
-        }
-
-        override suspend fun insert(label: LabelEntity) = synchronized(this) {
-            if (labels.values.any { it.name.equals(label.name, ignoreCase = true) }) {
-                throw SQLiteConstraintException("unique constraint")
-            }
-            labels[label.id] = label
         }
 
         override suspend fun insertIgnore(label: LabelEntity): Long = synchronized(this) {

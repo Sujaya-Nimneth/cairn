@@ -66,16 +66,4 @@ class LabelsRepositoryImpl internal constructor(
     override suspend fun delete(id: String) {
         dao.delete(id)
     }
-
-    override suspend fun getOrCreate(name: String): Label {
-        val clean = name.trim()
-        dao.findByName(clean)?.let { return it.toDomain() }
-        val entity = LabelEntity(
-            id = UUID.randomUUID().toString(),
-            name = clean,
-            createdAt = System.currentTimeMillis(),
-        )
-        dao.insertIgnore(entity)
-        return dao.findByName(clean)?.toDomain() ?: entity.toDomain()
-    }
 }

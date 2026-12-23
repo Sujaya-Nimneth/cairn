@@ -11,9 +11,6 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface LabelDao {
 
-    @Query("SELECT * FROM labels ORDER BY name COLLATE NOCASE ASC")
-    fun observeLabels(): Flow<List<LabelEntity>>
-
     @Query(
         """
         SELECT l.*, COUNT(DISTINCT CASE WHEN n.isTrashed = 0 THEN n.id END) AS noteCount
@@ -31,9 +28,6 @@ interface LabelDao {
 
     @Query("SELECT * FROM labels WHERE name = :name COLLATE NOCASE LIMIT 1")
     suspend fun findByName(name: String): LabelEntity?
-
-    @Insert(onConflict = OnConflictStrategy.ABORT)
-    suspend fun insert(label: LabelEntity)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(label: LabelEntity): Long
